@@ -285,8 +285,15 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
             )
             title = rewritten["title"]
             script_text = rewritten["script_text"]
+            published_at = rewritten.get("published_at")
             page_count = 1
-            queue_manager.update_item(item_id, title=title, page_count=page_count, item_type="pdf")
+            queue_manager.update_item(
+                item_id,
+                title=title,
+                page_count=page_count,
+                item_type="pdf",
+                published_at=published_at,
+            )
         else:
             # Step A: Web Extract
             extracted = poc_pipeline.extract_content_from_url(url)
@@ -294,14 +301,22 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
             if (not title or title == "無題の記事") and item.get("title") and item.get("title") != "URLを解析中...":
                 title = item["title"]
             page_count = extracted.get("page_count", 1)
-            queue_manager.update_item(item_id, title=title, page_count=page_count, item_type="web")
+            published_at = extracted.get("published_at")
+            queue_manager.update_item(
+                item_id,
+                title=title,
+                page_count=page_count,
+                item_type="web",
+                published_at=published_at,
+            )
 
             # Step B: Rewrite
             script_text = poc_pipeline.rewrite_for_audio(
                 title,
                 extracted["content"],
                 site_name=extracted.get("site_name", ""),
-                model_name=chosen_model
+                model_name=chosen_model,
+                published_at=published_at,
             )
 
         # Save script text

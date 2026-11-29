@@ -886,6 +886,9 @@ def _generate_part_script(
         why_selected = candidate.get("eval_reason") or ""
         script_text = sanitize_curator_script(raw)
 
+    pub_date = poc_pipeline.normalize_published_date(candidate.get("published_at"))
+    script_text = poc_pipeline.inject_published_date_into_script(script_text, pub_date)
+
     est_minutes = max(1, round(len(script_text) / 330)) if script_text else 6
     return {
         "title_ja": title_ja,
@@ -1335,6 +1338,9 @@ def enqueue_curator_part(date_str: str, part_id: str) -> Tuple[Dict[str, Any], b
 
     src_url = (target_part.get("source") or {}).get("url") or f"curator:{date_str}:{part_id}"
     src_name = (target_part.get("source") or {}).get("source_name") or ""
+    src_pub_date = poc_pipeline.normalize_published_date(
+        (target_part.get("source") or {}).get("published_at")
+    )
     part_tag = target_part.get("part_type", "curator").upper()
     display_title = f"[{part_tag}] {target_part.get('title', 'Curator Episode')}"
     script_text = target_part.get("script_text") or ""
@@ -1345,8 +1351,13 @@ def enqueue_curator_part(date_str: str, part_id: str) -> Tuple[Dict[str, Any], b
         title=display_title,
         item_type="curator",
     )
+    extra_meta: Dict[str, Any] = {}
     if src_name:
-        queue_manager.update_item(item["id"], source_name=src_name)
+        extra_meta["source_name"] = src_name
+    if src_pub_date:
+        extra_meta["published_at"] = src_pub_date
+    if extra_meta:
+        queue_manager.update_item(item["id"], **extra_meta)
     item_id = item["id"]
     dest_mp3 = OUTPUT_DIR / f"{item_id}.mp3"
     dest_txt = OUTPUT_DIR / f"{item_id}.txt"

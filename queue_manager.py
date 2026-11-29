@@ -124,6 +124,7 @@ def add_item(
         "page_count": 1,
         "item_type": item_type,  # "web" or "pdf"
         "original_filename": original_filename,
+        "published_at": None,
         "created_at": now,
     }
     items.append(new_item)

@@ -9,7 +9,12 @@
   let queueFilter = 'unread'; // 'unread' | 'listened'
   let currentIndex = -1;
   let currentTrackId = null;
+  let currentTrackItem = null;
   let isPlaying = false;
+  let isPlayingTransitionChime = false;
+  let pendingNextTrackId = null;
+  const autoMarkingListenedIds = new Set();
+  const TRANSITION_CHIME_URL = '/static/audio/transition_chime.mp3';
   let cachedAudioUrls = new Set();
   const speeds = [1.0, 1.25, 1.5, 2.0];
   let currentSpeedIdx = 0;
@@ -207,7 +212,7 @@
   async function checkOfflineCache() {
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('readout-v10');
+      const cache = await caches.open('readout-v11');
       for (const item of queue) {
         if (item.has_audio !== false && !item.audio_deleted && item.status === 'ready' && item.audio_filename) {
           const audioUrl = `/audio/${item.audio_filename}`;
@@ -272,7 +277,7 @@
       }
 
       // If nothing is loaded yet and we are on unread queue, set up the first ready item
-      if (!currentTrackId && queueFilter === 'unread' && queue.length > 0) {
+      if (!currentTrackId && !isPlayingTransitionChime && queueFilter === 'unread' && queue.length > 0) {
         const firstReady = queue.findIndex(it => it.status === 'ready');
         if (firstReady !== -1) {
           loadTrack(firstReady, false);
@@ -446,8 +451,11 @@
       return;
     }
 
+    isPlayingTransitionChime = false;
+    pendingNextTrackId = null;
     currentIndex = index;
     currentTrackId = item.id;
+    currentTrackItem = item;
     const audioUrl = `/audio/${item.audio_filename}`;
     audio.src = audioUrl;
     audio.playbackRate = speeds[currentSpeedIdx];
@@ -476,8 +484,11 @@
   }
 
   function resetPlayer() {
+    isPlayingTransitionChime = false;
+    pendingNextTrackId = null;
     currentIndex = -1;
     currentTrackId = null;
+    currentTrackItem = null;
     audio.src = '';
     playerTitle.textContent = '再生待ちのアイテムがありません';
     playerSummary.textContent = '「追加」タブや Curator から記事・PDFを追加すると、AI音声化してここで再生できます。';
@@ -570,19 +581,127 @@
     showToast(`再生速度: ${btnSpeed.textContent}`);
   }
 
+  function playTransitionChimeThenTrack(nextTrackId) {
+    if (!nextTrackId) return;
+    isPlayingTransitionChime = true;
+    pendingNextTrackId = nextTrackId;
+    audio.src = TRANSITION_CHIME_URL;
+    audio.playbackRate = 1.0;
+    audio.play().then(() => {
+      isPlaying = true;
+      updatePlayPauseUI();
+    }).catch((err) => {
+      console.warn('Transition chime playback failed, advancing directly:', err);
+      const targetId = pendingNextTrackId;
+      isPlayingTransitionChime = false;
+      pendingNextTrackId = null;
+      const idx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
+      if (idx !== -1) {
+        loadTrack(idx, true);
+      } else {
+        isPlaying = false;
+        updatePlayPauseUI();
+      }
+    });
+  }
+
+  async function autoMarkTrackListened(itemId) {
+    if (!itemId || autoMarkingListenedIds.has(itemId)) return;
+    autoMarkingListenedIds.add(itemId);
+    try {
+      const res = await fetch(`/api/queue/${itemId}/listened`, { method: 'POST' });
+      if (res.ok) {
+        showToast('再生完了・既読にしました');
+      } else {
+        console.warn(`Auto-mark listened returned HTTP ${res.status} for ${itemId}`);
+      }
+    } catch (err) {
+      console.warn('Auto-mark listened failed (may be offline):', err);
+    } finally {
+      autoMarkingListenedIds.delete(itemId);
+      fetchQueue();
+    }
+  }
+
   // Progress Bar
   audio.addEventListener('timeupdate', () => {
-    if (!audio.duration) return;
+    if (isPlayingTransitionChime || !audio.duration) return;
     const percent = (audio.currentTime / audio.duration) * 100;
     progressFill.style.width = `${percent}%`;
     timeCurrent.textContent = formatTime(audio.currentTime);
   });
 
+  audio.addEventListener('error', () => {
+    if (!isPlayingTransitionChime) return;
+    const targetId = pendingNextTrackId;
+    isPlayingTransitionChime = false;
+    pendingNextTrackId = null;
+    const idx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
+    if (idx !== -1) {
+      loadTrack(idx, true);
+    } else {
+      isPlaying = false;
+      updatePlayPauseUI();
+    }
+  });
+
   audio.addEventListener('ended', () => {
+    // 1. If the short transition chime just finished, start the queued next article immediately
+    if (isPlayingTransitionChime) {
+      const targetId = pendingNextTrackId;
+      isPlayingTransitionChime = false;
+      pendingNextTrackId = null;
+      const nextIdx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
+      if (nextIdx !== -1) {
+        loadTrack(nextIdx, true);
+      } else {
+        isPlaying = false;
+        updatePlayPauseUI();
+      }
+      return;
+    }
+
     isPlaying = false;
     updatePlayPauseUI();
-    // Auto-advance to next ready track
-    playNext();
+
+    const finishedId = currentTrackId;
+    const finishedItem =
+      queue.find(it => it.id === finishedId) ||
+      (currentTrackItem && currentTrackItem.id === finishedId ? currentTrackItem : null);
+
+    // Locate next ready track before mutating queue state
+    let nextItem = null;
+    if (currentIndex >= 0) {
+      for (let i = currentIndex + 1; i < queue.length; i++) {
+        if (queue[i].id !== finishedId && queue[i].status === 'ready') {
+          nextItem = queue[i];
+          break;
+        }
+      }
+    }
+
+    // 2. Auto-mark finished unread track as listened (既読) and update local UI immediately
+    let removedFromView = false;
+    if (finishedItem && finishedItem.status !== 'listened' && !autoMarkingListenedIds.has(finishedId)) {
+      finishedItem.status = 'listened';
+      if (queueFilter === 'unread') {
+        queue = queue.filter(it => it.id !== finishedId);
+        removedFromView = true;
+      }
+      renderQueue();
+      autoMarkTrackListened(finishedId);
+    }
+
+    // 3. Auto-advance to next ready track with gentle transition chime
+    if (nextItem) {
+      currentTrackId = nextItem.id;
+      currentTrackItem = nextItem;
+      currentIndex = queue.findIndex(it => it.id === nextItem.id);
+      renderQueue();
+      playTransitionChimeThenTrack(nextItem.id);
+    } else if (removedFromView) {
+      resetPlayer();
+    }
   });
 
   // Touch & Click Seeking on Giant Progress Bar

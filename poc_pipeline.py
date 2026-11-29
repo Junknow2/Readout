@@ -9,6 +9,7 @@ Step 3: High-Quality Audio Synthesis (VOICEPEAK with Edge-TTS Fallback)
 import os
 import sys
 import time
+import json
 import re
 import argparse
 import asyncio
@@ -17,7 +18,10 @@ import subprocess
 import tempfile
 import threading
 import warnings
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Optional
 from urllib.parse import urljoin, urlparse
 
 warnings.filterwarnings("ignore", category=Warning)
@@ -195,6 +199,366 @@ def sanitize_script_for_tts(text: str) -> str:
     return text.strip()
 
 
+# --- VOICEPEAK TTS Number-to-Kanji Normalization (TTS-only; display script stays Arabic) ---
+
+_KANJI_DIGITS = ("", "一", "二", "三", "四", "五", "六", "七", "八", "九")
+_KANJI_DECIMAL_DIGITS = ("ゼロ", "一", "二", "三", "四", "五", "六", "七", "八", "九")
+_KANJI_SMALL_UNITS = ("", "十", "百", "千")
+_KANJI_LARGE_UNITS = ("", "万", "億", "兆", "京")
+
+
+def _four_digits_to_kanji(num: int) -> str:
+    """Convert integer 1..9999 to Japanese kanji (e.g. 2024 -> 二千二十四, 1500 -> 千五百, 100 -> 百, 10 -> 十)."""
+    parts: list[str] = []
+    for pos in range(3, -1, -1):
+        unit_val = 10 ** pos
+        digit = (num // unit_val) % 10
+        if digit == 0:
+            continue
+        if digit == 1 and pos > 0:
+            parts.append(_KANJI_SMALL_UNITS[pos])
+        else:
+            parts.append(_KANJI_DIGITS[digit] + _KANJI_SMALL_UNITS[pos])
+    return "".join(parts)
+
+
+def int_to_kanji(n: int) -> str:
+    """
+    Convert a non-negative (or negative) integer up to 京 (10^16 - 1) into natural Japanese kanji.
+    Examples:
+      0 -> 零, 10 -> 十, 12 -> 十二, 29 -> 二十九, 100 -> 百,
+      1500 -> 千五百, 2024 -> 二千二十四, 3000 -> 三千, 10000 -> 一万
+    """
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise TypeError("int_to_kanji expects an integer")
+    if n < 0:
+        return "マイナス" + int_to_kanji(-n)
+    if n == 0:
+        return "零"
+    if n >= 10 ** 20:
+        return str(n)
+
+    groups: list[str] = []
+    remaining = n
+    group_idx = 0
+    while remaining > 0:
+        chunk = remaining % 10000
+        if chunk > 0:
+            chunk_str = _four_digits_to_kanji(chunk)
+            groups.append(chunk_str + _KANJI_LARGE_UNITS[group_idx])
+        remaining //= 10000
+        group_idx += 1
+    return "".join(reversed(groups))
+
+
+# Single-pass tokenizer that preserves URLs, Latin model/version identifiers (GPT-4o, v15, HTTP200, MP3, iOS18),
+# and multi-dot semver strings (1.2.3), while matching comma-formatted numbers, decimals, percentages, and integers.
+_TTS_NUMBER_TOKEN_RE = re.compile(
+    r"(?P<url>https?://\S+)"
+    r"|(?P<alnum>[A-Za-z][A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)"
+    r"|(?P<semver>\d+\.\d+\.\d+(?:\.\d+)*)"
+    r"|(?<![A-Za-z0-9.,])(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<dec>\d+))?(?P<pct>[%％])?(?![A-Za-z0-9.,])"
+)
+
+
+def normalize_numbers_for_tts(text: str) -> str:
+    """
+    Normalize Arabic numerals into natural Japanese kanji readings for VOICEPEAK TTS input.
+    Intended for TTS synthesis ONLY — never mutate the stored display script.
+    """
+    if not text:
+        return text
+
+    def _replace(match: re.Match) -> str:
+        if match.group("url") or match.group("alnum") or match.group("semver"):
+            return match.group(0)
+
+        raw_num = match.group("num")
+        dec_part = match.group("dec")
+        pct = match.group("pct")
+        digits = raw_num.replace(",", "")
+
+        # Preserve leading-zero numeric codes (e.g. 0120, 007) when not a decimal like 0.5
+        if len(digits) > 1 and digits.startswith("0") and dec_part is None and pct is None:
+            return match.group(0)
+
+        val = int(digits)
+        if val >= 10 ** 16:
+            return match.group(0)
+
+        # Decimal number (e.g. 3.14 -> 三てん一四, 12.5% -> 十二てん五パーセント, 0.5 -> ゼロてん五)
+        if dec_part is not None:
+            int_str = "ゼロ" if val == 0 else int_to_kanji(val)
+            dec_str = "".join(_KANJI_DECIMAL_DIGITS[int(ch)] for ch in dec_part)
+            suffix = "パーセント" if pct else ""
+            return f"{int_str}てん{dec_str}{suffix}"
+
+        # Percentage (e.g. 30% -> 三十パーセント, 5% -> 五パーセント, 0% -> ゼロパーセント)
+        if pct:
+            int_str = "ゼロ" if val == 0 else int_to_kanji(val)
+            return f"{int_str}パーセント"
+
+        # Standalone integer: convert 2+ digit integers (10..), leave single-digit numbers natural (e.g. 3年)
+        if len(digits) >= 2:
+            return int_to_kanji(val)
+
+        return match.group(0)
+
+    return _TTS_NUMBER_TOKEN_RE.sub(_replace, text)
+
+
+# --- Publication Date Extraction, Normalization & Narration Script Integration ---
+
+_VALID_PUB_YEAR_MIN = 1990
+_VALID_PUB_YEAR_MAX = 2100
+
+
+def _validate_ymd(year: int, month: int, day: Optional[int] = None) -> Optional[str]:
+    if not (_VALID_PUB_YEAR_MIN <= year <= _VALID_PUB_YEAR_MAX):
+        return None
+    if not (1 <= month <= 12):
+        return None
+    if day is not None:
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            return None
+        return f"{year:04d}-{month:02d}-{day:02d}"
+    return f"{year:04d}-{month:02d}"
+
+
+def normalize_published_date(raw_date: Optional[str]) -> Optional[str]:
+    """
+    Normalize a raw publication date string into 'YYYY-MM-DD' or 'YYYY-MM'.
+    Returns None if missing, unparseable, or unreliable (e.g. year-only or placeholder text).
+    """
+    if not raw_date:
+        return None
+    s = str(raw_date).strip()
+    if not s or s in ("記載なし", "不明", "unknown", "None", "null"):
+        return None
+
+    # 1. PDF Date format: D:YYYYMMDDHHmmSS... or D:YYYYMM
+    m_pdf = re.match(r"^D:(\d{4})(\d{2})(\d{2})?", s)
+    if m_pdf:
+        y, mo = int(m_pdf.group(1)), int(m_pdf.group(2))
+        d = int(m_pdf.group(3)) if m_pdf.group(3) else None
+        return _validate_ymd(y, mo, d)
+
+    # 2. ISO / slash / dot full date: YYYY-MM-DD, YYYY/M/D, YYYY.M.D (with optional time)
+    m_ymd = re.search(r"(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", s)
+    if m_ymd:
+        res = _validate_ymd(int(m_ymd.group(1)), int(m_ymd.group(2)), int(m_ymd.group(3)))
+        if res:
+            return res
+
+    # 3. Japanese date: YYYY年M月D日 or YYYY年M月
+    m_ja = re.search(r"(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?", s)
+    if m_ja:
+        d = int(m_ja.group(3)) if m_ja.group(3) else None
+        res = _validate_ymd(int(m_ja.group(1)), int(m_ja.group(2)), d)
+        if res:
+            return res
+
+    # 4. Year-Month only: YYYY-MM or YYYY/MM
+    m_ym = re.fullmatch(r"(\d{4})[-/.](\d{1,2})", s)
+    if m_ym:
+        res = _validate_ymd(int(m_ym.group(1)), int(m_ym.group(2)), None)
+        if res:
+            return res
+
+    # 5. RFC 2822 / HTTP date (e.g. "Fri, 29 Nov 2024 10:00:00 GMT")
+    try:
+        dt = parsedate_to_datetime(s)
+        if dt:
+            return _validate_ymd(dt.year, dt.month, dt.day)
+    except Exception:
+        pass
+
+    # 6. Common English date formats ("November 29, 2024", "Nov 29, 2024", "29 Nov 2024", "November 2024")
+    for fmt, has_day in (
+        ("%B %d, %Y", True),
+        ("%b %d, %Y", True),
+        ("%d %B %Y", True),
+        ("%d %b %Y", True),
+        ("%B %Y", False),
+        ("%b %Y", False),
+    ):
+        try:
+            dt = datetime.strptime(s, fmt)
+            return _validate_ymd(dt.year, dt.month, dt.day if has_day else None)
+        except ValueError:
+            continue
+
+    return None
+
+
+def format_published_date_ja(published_at: Optional[str]) -> Optional[str]:
+    """
+    Format a normalized published_at ('YYYY-MM-DD' or 'YYYY-MM') as a concise Japanese narration sentence:
+      - '2026-11-29' -> '2026年11月29日の記事です。'
+      - '2026-11'    -> '2026年11月の記事です。'
+      - None/invalid -> None
+    """
+    norm = normalize_published_date(published_at)
+    if not norm:
+        return None
+    parts = norm.split("-")
+    year = int(parts[0])
+    month = int(parts[1])
+    if len(parts) == 3:
+        day = int(parts[2])
+        return f"{year}年{month}月{day}日の記事です。"
+    return f"{year}年{month}月の記事です。"
+
+
+def inject_published_date_into_script(script_text: str, published_at: Optional[str]) -> str:
+    """
+    Insert the formatted publication date sentence right after the opening title sentence.
+    If published_at is missing/invalid, returns script_text unchanged (never fabricates a date).
+    If the opening already mentions the date, avoids duplication.
+    """
+    if not script_text:
+        return script_text
+    date_sentence = format_published_date_ja(published_at)
+    if not date_sentence:
+        return script_text
+
+    # Avoid duplicate date announcement if already present in the opening
+    opening = script_text[:220]
+    norm = normalize_published_date(published_at) or ""
+    year_str = norm.split("-")[0] if norm else ""
+    if date_sentence in opening or (year_str and re.search(rf"{year_str}年\d{{1,2}}月(?:\d{{1,2}}日)?の記事です", opening)):
+        return script_text
+
+    # Insert right after the first sentence boundary (。) in the opening title line
+    first_period = script_text.find("。")
+    if 0 <= first_period < 200:
+        head = script_text[: first_period + 1]
+        tail = script_text[first_period + 1 :]
+        return f"{head}{date_sentence}{tail}"
+
+    # Fallback: prepend if no opening sentence period found near start
+    return f"{date_sentence}\n{script_text}"
+
+
+def _extract_date_from_jsonld_obj(obj) -> Optional[str]:
+    """Recursively look for datePublished / dateCreated in a parsed JSON-LD object."""
+    if isinstance(obj, list):
+        for item in obj:
+            found = _extract_date_from_jsonld_obj(item)
+            if found:
+                return found
+    elif isinstance(obj, dict):
+        for key in ("datePublished", "dateCreated"):
+            val = obj.get(key)
+            if isinstance(val, str):
+                norm = normalize_published_date(val)
+                if norm:
+                    return norm
+        graph = obj.get("@graph")
+        if graph:
+            found = _extract_date_from_jsonld_obj(graph)
+            if found:
+                return found
+    return None
+
+
+def extract_published_date_from_html(html_content: str, metadata=None) -> Optional[str]:
+    """
+    Extract article publication date from HTML metadata in priority order:
+      1. <meta> tags (article:published_time, pubdate, date, DC.date.issued, itemprop=datePublished, etc.)
+      2. JSON-LD datePublished
+      3. <time datetime="...">
+      4. trafilatura metadata.date
+    Returns normalized 'YYYY-MM-DD' or 'YYYY-MM', or None if not found.
+    """
+    if html_content:
+        try:
+            doc = lxml.html.fromstring(html_content)
+
+            # 1. Explicit <meta> tags
+            meta_xpaths = [
+                '//meta[@property="article:published_time"]/@content',
+                '//meta[@property="og:published_time"]/@content',
+                '//meta[@name="pubdate"]/@content',
+                '//meta[@name="publishdate"]/@content',
+                '//meta[@name="publish_date"]/@content',
+                '//meta[@name="publication_date"]/@content',
+                '//meta[@name="date"]/@content',
+                '//meta[@name="DC.date.issued"]/@content',
+                '//meta[@name="dc.date.issued"]/@content',
+                '//meta[@name="dc.date"]/@content',
+                '//meta[@name="sailthru.date"]/@content',
+                '//meta[@itemprop="datePublished"]/@content',
+            ]
+            for xp in meta_xpaths:
+                vals = doc.xpath(xp)
+                for v in vals:
+                    norm = normalize_published_date(v)
+                    if norm:
+                        return norm
+
+            # 2. JSON-LD <script type="application/ld+json">
+            for script_el in doc.xpath('//script[@type="application/ld+json"]'):
+                raw_json = (script_el.text or "").strip()
+                if not raw_json:
+                    continue
+                try:
+                    parsed = json.loads(raw_json)
+                    found = _extract_date_from_jsonld_obj(parsed)
+                    if found:
+                        return found
+                except Exception:
+                    continue
+
+            # 3. <time datetime="...">
+            for dt_val in doc.xpath('//time[@datetime]/@datetime'):
+                norm = normalize_published_date(dt_val)
+                if norm:
+                    return norm
+        except Exception:
+            pass
+
+    # 4. Fallback to trafilatura metadata.date
+    if metadata is not None and getattr(metadata, "date", None):
+        norm = normalize_published_date(str(metadata.date))
+        if norm:
+            return norm
+
+    return None
+
+
+def extract_pdf_creation_date(pdf_bytes: bytes) -> Optional[str]:
+    """
+    Extract CreationDate from PDF metadata (Info dict /CreationDate or XMP <xmp:CreateDate>).
+    Returns normalized 'YYYY-MM-DD' or 'YYYY-MM', or None if unavailable.
+    """
+    if not pdf_bytes:
+        return None
+    try:
+        # Decode raw bytes with latin-1 so ASCII metadata keys remain intact without UnicodeDecodeError
+        text = pdf_bytes.decode("latin-1", errors="ignore")
+
+        # 1. PDF Info dictionary: /CreationDate (D:20241129123456+09'00')
+        m_info = re.search(r"/CreationDate\s*\(([^)]{4,64})\)", text)
+        if m_info:
+            norm = normalize_published_date(m_info.group(1).strip())
+            if norm:
+                return norm
+
+        # 2. XMP metadata: <xmp:CreateDate>2024-11-29T...</xmp:CreateDate> or <pdf:CreationDate>
+        for tag in ("xmp:CreateDate", "pdf:CreationDate", "dc:date"):
+            m_xmp = re.search(rf"<{tag}[^>]*>([^<]+)</{tag}>", text)
+            if m_xmp:
+                norm = normalize_published_date(m_xmp.group(1).strip())
+                if norm:
+                    return norm
+    except Exception:
+        pass
+    return None
+
+
 def clean_path_stem(path: str) -> str:
     """Strip extension like .html, .htm and trailing slashes."""
     p = path.rstrip('/')
@@ -347,6 +711,8 @@ def extract_single_page(html_content: str, url: str) -> dict:
         parsed_netloc = urlparse(url).netloc
         site_name = parsed_netloc.replace("www.", "")
 
+    published_at = extract_published_date_from_html(html_content, metadata=metadata)
+
     config = use_config()
     config.set("DEFAULT", "EXTRACTION_COVERAGE", "medium")
     text = trafilatura.extract(
@@ -358,7 +724,13 @@ def extract_single_page(html_content: str, url: str) -> dict:
         include_links=False,
         favor_recall=True
     )
-    return {"title": title, "content": text or "", "site_name": site_name, "url": url}
+    return {
+        "title": title,
+        "content": text or "",
+        "site_name": site_name,
+        "published_at": published_at,
+        "url": url,
+    }
 
 
 def extract_multipage_content(start_url: str, max_pages: int = 10) -> dict:
@@ -434,11 +806,13 @@ def extract_multipage_content(start_url: str, max_pages: int = 10) -> dict:
         merged_text = "".join(parts)
 
     main_site_name = pages[0].get("site_name") or ""
+    main_published_at = next((p.get("published_at") for p in pages if p.get("published_at")), None)
     elapsed = time.time() - t0
     print(f"  [+] Extracted {len(pages)} pages ({len(merged_text)} total chars) from {main_site_name} in {elapsed:.2f}s")
     return {
         "title": main_title,
         "site_name": main_site_name,
+        "published_at": main_published_at,
         "content": merged_text,
         "url": start_url,
         "pages": [p["url"] for p in pages],
@@ -452,7 +826,13 @@ def extract_content_from_url(url: str, max_pages: int = 10) -> dict:
     return extract_multipage_content(url, max_pages=max_pages)
 
 
-def rewrite_for_audio(title: str, content: str, site_name: str = "", model_name: str = DEFAULT_MODEL) -> str:
+def rewrite_for_audio(
+    title: str,
+    content: str,
+    site_name: str = "",
+    model_name: str = DEFAULT_MODEL,
+    published_at: Optional[str] = None,
+) -> str:
     """Rewrite extracted text into natural audio podcast script using Gemini."""
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not set. Check .env file.")
@@ -482,7 +862,8 @@ def rewrite_for_audio(title: str, content: str, site_name: str = "", model_name:
             script_text = response.text.strip()
             elapsed = time.time() - t0
             print(f"  [+] Successfully generated script ({len(script_text)} chars) using {model} in {elapsed:.2f}s")
-            return sanitize_script_for_tts(script_text)
+            sanitized = sanitize_script_for_tts(script_text)
+            return inject_published_date_into_script(sanitized, published_at)
         except Exception as e:
             print(f"  [-] Failed with model {model}: {e}")
             last_error = e
@@ -498,11 +879,12 @@ def rewrite_pdf_for_audio(
     """
     Rewrite PDF document into natural audio podcast narration script using Gemini multimodal input.
     Extracts document title, excludes footnotes/references/headers/footers, and rewrites body for listening.
-    Returns dict containing 'title', 'script_text', and 'model'.
+    Returns dict containing 'title', 'script_text', 'published_at', and 'model'.
     """
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is not set. Check .env file.")
 
+    published_at = extract_pdf_creation_date(pdf_bytes)
     client = genai.Client(api_key=GEMINI_API_KEY)
     pdf_part = types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")
 
@@ -552,10 +934,12 @@ def rewrite_pdf_for_audio(
                 script_text = f"{expected_prefix}\n\n{script_text}"
 
             script_text = sanitize_script_for_tts(script_text)
+            script_text = inject_published_date_into_script(script_text, published_at)
 
             return {
                 "title": extracted_title,
                 "script_text": script_text,
+                "published_at": published_at,
                 "model": model,
             }
         except Exception as e:
@@ -644,7 +1028,9 @@ def _synthesize_voicepeak_sync(text: str, output_mp3_path: Path, narrator: str =
     work_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        chunks = split_text_for_voicepeak(text, max_chars=120)
+        # TTS-only number-to-kanji normalization (display script remains Arabic numerals)
+        tts_text = normalize_numbers_for_tts(text)
+        chunks = split_text_for_voicepeak(tts_text, max_chars=120)
         if not chunks:
             raise ValueError("No text provided for speech synthesis.")
 
@@ -808,7 +1194,8 @@ def run_pipeline(url: str, output_mp3_path: Path, voice: str = DEFAULT_VOICE, mo
         extracted["title"],
         extracted["content"],
         site_name=extracted.get("site_name", ""),
-        model_name=model
+        model_name=model,
+        published_at=extracted.get("published_at"),
     )
 
     # Save script text for inspection alongside MP3

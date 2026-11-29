@@ -1,9 +1,10 @@
-const CACHE_NAME = 'readout-v10';
+const CACHE_NAME = 'readout-v11';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
   '/static/css/style.css',
   '/static/js/app.js',
+  '/static/audio/transition_chime.mp3',
   '/static/manifest.json',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png'

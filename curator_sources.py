@@ -365,10 +365,15 @@ def verify_and_extract_candidate(candidate: Dict[str, Any], timeout: int = 12) -
                 cand["title"] = meta.title.strip()
             if not cand.get("author") and getattr(meta, "author", None):
                 cand["author"] = meta.author.strip()
-            if not cand.get("published_at") and getattr(meta, "date", None):
-                cand["published_at"] = str(meta.date).strip()
             if not cand.get("source_name") and getattr(meta, "sitename", None):
                 cand["source_name"] = meta.sitename.strip()
+        norm_existing = poc_pipeline.normalize_published_date(cand.get("published_at"))
+        if norm_existing:
+            cand["published_at"] = norm_existing
+        else:
+            extracted_pub = poc_pipeline.extract_published_date_from_html(html_text, metadata=meta)
+            if extracted_pub:
+                cand["published_at"] = extracted_pub
     except Exception:
         pass
 
@@ -419,7 +424,11 @@ def _parse_feed_date(entry: Any) -> str:
             except Exception:
                 pass
     raw = entry.get("published") or entry.get("updated") or ""
-    return str(raw)[:10] if raw else ""
+    if raw:
+        norm = poc_pipeline.normalize_published_date(str(raw))
+        if norm:
+            return norm
+    return ""
 
 
 def fetch_priority_rss_candidates(max_per_feed: int = 4) -> List[Dict[str, Any]]:
