@@ -2,7 +2,7 @@
 
 マラソンや屋外ランニング中に「耳で聴いて知識をインプットする」ためのパーソナル音声ニュース・ポッドキャスト生成プラットフォーム。
 
-Web上の記事（技術ブログ、note、海外テックニュース等）のURLや**PDFドキュメント（学術論文、技術レポート、調査資料等）**を入力・アップロードすると、本文抽出 ➜ Gemini 3.8 Flash による耳用リライト・翻訳 ➜ **ローカル音声合成「VOICEPEAK」（ナレーター: 女性2 / Japanese Female 2）**による圧倒的に自然でクリアなナレーション音声（192kbps MP3）を非同期自動生成（Edge-TTS 自動フォールバック対応）。屋外や直射日光下でも操作しやすい**高視認性PWA（Progressive Web App）**および**Pocket Casts等で購読できるプライベートPodcast RSSフィード**を提供します。
+Web上の記事（技術ブログ、note、海外テックニュース等）のURLや**PDFドキュメント（学術論文、技術レポート、調査資料等）**を入力・アップロードすると、本文抽出 ➜ **OpenAI `gpt-6-luna`（Web記事・Curator） / Gemini 3.8 Flash（マルチモーダルPDF解析）**による耳用リライト・翻訳 ➜ **ローカル音声合成「VOICEPEAK」（ナレーター: 女性2 / Japanese Female 2）**による圧倒的に自然でクリアなナレーション音声（192kbps MP3）を非同期自動生成（Edge-TTS 自動フォールバック対応）。屋外や直射日光下でも操作しやすい**高視認性PWA（Progressive Web App）**および**Pocket Casts等で購読できるプライベートPodcast RSSフィード**を提供します。
 
 ---
 
@@ -11,7 +11,7 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
 1. **Gemini 3.8 Flash ネイティブ PDF 解析 ＆ 音声化 (`poc_pipeline.py`, `main.py`)**:
    - **ドラッグ＆ドロップ ＆ スマホファイル選択**: PWA画面の専用エリアへPDFファイルをドロップ、またはタップして端末内のPDFを選択するだけでワンステップ登録。
    - **PDF 直接URL対応**: `.pdf` で終わるURLや `application/pdf` のURLも `/api/queue` 経由で自動判別・直接ダウンロードしてパイプラインへ投入。
-   - **Gemini 3.8 Flash マルチモーダルネイティブ解析**: `google-genai` SDK の `types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")` を採用。外部OCRや重厚なPDF解析ライブラリ不要で、英語論文や複雑な2段組・数式・図表の文脈を直接高精度に理解。
+   - **Gemini 3.8 Flash マルチモーダルネイティブ解析（`thinking_budget=512` 上限付き）**: `google-genai` SDK の `types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")` を採用（`gemini-3.5-flash` / `3.5-flash-lite` 自動フォールバック対応）。外部OCRや重厚なPDF解析ライブラリ不要で、英語論文や複雑な2段組・数式・図表の文脈を直接高精度に理解しつつ思考トークン上限を制御。
    - **学術・技術資料用リライトプロンプト**:
      - 脚注（Footnotes）、ヘッダー、フッター、ページ番号、図表注釈、参考文献リスト（References / Bibliography）を【完全に無視・除外】。
      - ラジオ風挨拶を徹底排除し、「{タイトル}についての解説。」から即座に本題へ導入。
@@ -46,7 +46,7 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
 4. **複数ページ・連載コラム記事の自動検出 ＆ 1本化マージ (`poc_pipeline.py`)**:
    - 日経BP、東洋経済、ダイヤモンド、ITmedia 等の複数ページ分割記事（`?P=2` や `<link rel="next">`、ページネーション）や連載コラム（`data-content-type="nextArticle"` 等）を自動検出。
    - 最大10ページまで安全に再帰・反復クロールし、同一ドメイン・同一パス整合性検証および無限ループ防止ガードを適用。
-   - ページ間の重複タイトルやフッターノイズを自動除去し、Gemini 3.8 Flash で1本の自然なポッドキャスト原稿としてリライト ➜ 1つの高品質音声（MP3）に統合生成。
+   - ページ間の重複タイトルやフッターノイズを自動除去し、`gpt-6-luna`（障害時は Gemini `3.5-flash-lite` / `3.5-flash` フォールバック）で1本の自然なポッドキャスト原稿としてリライト ➜ 1つの高品質音声（MP3）に統合生成。
    - PWAのキュー画面にも「全Nページ結合」バッジを自動表示。
 
 5. **最高峰ローカル音声合成「VOICEPEAK」（女性2）＆ 安定化・エンジン可視化 (`poc_pipeline.py`)**:
@@ -57,10 +57,11 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - **ffmpeg concat 192kbps エンコード**: 生成されたチャンク WAV 群を ffmpeg の concat demuxer で無劣化・シームレスに結合し、192kbps MP3 として高速エンコード。作業後の一時ファイルは自動安全消去。
    - **自動フォールバック ＆ 使用エンジンバッジ表示**: VOICEPEAK 未検出時やリトライ上限超過時は `edge_tts`（`ja-JP-NanamiNeural`）へ自動フォールバック。実際に使用したエンジン（`tts_engine`）を各アイテム・Curator パートへ記録し、UI 上に控えめなバッジ（`🎙️ VOICEPEAK` / `🔊 Edge-TTS`）を表示。
 
-6. **Personal Knowledge Curator（1〜6章集中：AI 記事発見・選定 ＆ 元記事忠実リライト ＆ 深夜事前音声化）(`curator_sources.py`, `curator_engine.py`, `run_curator_daily.bat`)**:
-   - **多ソース巡回 ＆ 厳格なハルシネーション/ペイウォール排除**: Knowledge at Wharton、MIT Sloan Management Review、RIETI、Behavioral Scientist、The Conversation、Greenbook、Quirk's、ESOMAR、Our World in Data、Works in Progress、NBER、J-STAGE API、OpenAlex API、さらに Gemini Google Search Grounding を組み合わせ、全候補を Python 側で実アクセス・本文検証（404・ログイン壁・ペイウォール・本文不足を機械的に除外し Research Log へ記録）。
-   - **1〜6章集中（良い記事の発見・選定特化）＆ 3 独立探索 ＆ 7 軸加重評価**: Core / Discovery / Wild Card の 3 トラックで独立評価（**Wild Card には過去の好みプロファイルを一切渡さず過剰適合を構造的に防止**）。なぜその現象が起きるか・定説の実証検証・流行のその後・成功と失敗の構造差・数年後も価値が残る論考を高く評価し、個別企業のレイオフ・人事・決算・新商品発表・単なる AI ツール紹介・「7つの習慣」系一般論・根拠の薄いトレンド予測は厳しく減点。7 軸加重スコア（問いの深さ 20%、説明力 20%、根拠の質 20%、独自性 15%、長期的価値 10%、好奇心 10%、音声適性 5%）と関心適合度・新規性から枠別選考。
-   - **独立 9 パート編成（Core×3 / Discovery×3 / Wild Card×3、Part 4 Connections 廃止）＆ 元記事忠実リライト（生成温度 `0.4`・AI追記/誇張表現禁止）**: Core Deep Dive×3（`part1_core_1/2/3`）、Discovery Deep Dive×3（`part2_discovery_1/2/3`）、Wild Card×3（`part3_wildcard_1/2/3`）の計 9 パートを同一 URL・同一テーマ重複なしで選出（Part 4 の Connections 統合パートは廃止し、良質な記事発見・選定に集中。良質な候補が不足する場合は水増しせず不足を明示。既存の 6 パート / 3 パート形式および旧 `part4_connections` も完全後方互換）。音声原稿は **生成温度 `0.4` で AI による勝手な考察・反論・教訓の追記や「革新的な」「画期的な」「パラダイムシフト」等の誇張表現を完全禁止** し、元記事の内容（問い・主張・根拠・データ・具体例・結論）のみを落ち着いた日本語ナレーション（通常 1,200〜2,800 字＝約 4〜8 分目安・情報量に応じて自然伸縮、冒頭は「{媒体名カタカナ}、『{日本語タイトル}』。」、英単語カタカナ化済み）へ忠実に翻訳・口語化。
+6. **Personal Knowledge Curator（1〜6章集中：AI 記事発見・選定 ＆ 元記事忠実リライト ＆ 深夜事前音声化）(`curator_sources.py`, `curator_engine.py`, `usage_tracker.py`, `run_curator_daily.bat`)**:
+   - **多ソース巡回 ＆ 厳格なハルシネーション/ペイウォール排除（Search Grounding デフォルト無効化で従量課金ゼロ化）**: Knowledge at Wharton、MIT Sloan Management Review、RIETI、Behavioral Scientist、The Conversation、Greenbook、Quirk's、ESOMAR、Our World in Data、Works in Progress、NBER、J-STAGE API、OpenAlex API を組み合わせ、全候補を Python 側で実アクセス・本文検証（404・ログイン壁・ペイウォール・本文不足を機械的に除外し Research Log へ記録。Google Search Grounding は検索クエリ課金防止のためデフォルト無効、環境変数 `READOUT_ENABLE_SEARCH_GROUNDING=1` 指定時のみ有効化）。
+   - **1〜6章集中（良い記事の発見・選定特化）＆ 3 独立探索 ＆ 7 軸加重評価（`gpt-6-luna` 採用）**: Core / Discovery / Wild Card の 3 トラックを `gpt-6-luna`（`reasoning_effort="low"`、障害時は Gemini `thinking_budget=0` フォールバック）で独立評価（**Wild Card には過去の好みプロファイルを一切渡さず過剰適合を構造的に防止**）。なぜその現象が起きるか・定説の実証検証・流行のその後・成功と失敗の構造差・数年後も価値が残る論考を高く評価し、個別企業のレイオフ・人事・決算・新商品発表・単なる AI ツール紹介・「7つの習慣」系一般論・根拠の薄いトレンド予測は厳しく減点。7 軸加重スコア（問いの深さ 20%、説明力 20%、根拠の質 20%、独自性 15%、長期的価値 10%、好奇心 10%、音声適性 5%）と関心適合度・新規性から枠別選考。
+   - **独立 9 パート編成（Core×3 / Discovery×3 / Wild Card×3、Part 4 Connections 廃止）＆ 元記事忠実リライト（`gpt-6-luna`・AI追記/誇張表現禁止）**: Core Deep Dive×3（`part1_core_1/2/3`）、Discovery Deep Dive×3（`part2_discovery_1/2/3`）、Wild Card×3（`part3_wildcard_1/2/3`）の計 9 パートを同一 URL・同一テーマ重複なしで選出（Part 4 の Connections 統合パートは廃止し、良質な記事発見・選定に集中。良質な候補が不足する場合は水増しせず不足を明示。既存の 6 パート / 3 パート形式および旧 `part4_connections` も完全後方互換）。音声原稿は **`gpt-6-luna`（`reasoning_effort="low"`）により AI による勝手な考察・反論・教訓の追記や「革新的な」「画期的な」「パラダイムシフト」等の誇張表現を完全禁止** し、元記事の内容（問い・主張・根拠・データ・具体例・結論）のみを落ち着いた日本語ナレーション（通常 1,200〜2,800 字＝約 4〜8 分目安・情報量に応じて自然伸縮、冒頭は「{媒体名カタカナ}、『{日本語タイトル}』。」、英単語カタカナ化済み）へ忠実に翻訳・口語化。
+   - **エコシステム共通 API 利用台帳への自動記録 (`usage_tracker.py`)**: Web リライト（`url_rewrite`）、PDF 解析（`pdf_rewrite`）、Curator 候補評価（`curator_eval`）・原稿生成（`curator_script`）の全 OpenAI / Gemini API 呼び出しトークン数と USD/JPY コストを `Fal/data/api_usage.db`（SQLite WAL モード）へ非ブロッキングで自動記録。
    - **毎日 03:00 自動事前音声化 ＆ 逐次公開 ＆ 手動「⚡ もう1セット追加」**: Windows タスクスケジューラ `ReadoutDailyCurator` が毎日 `03:00` に起動し、VOICEPEAK（女性2）で 1 パート完了するごとに `data/curator/daily_YYYY-MM-DD.json` へ即時公開（使用エンジン `tts_engine` も記録）。お出かけ前などにもう 1 セット聴きたいときは `✨ Curator` タブの **`⚡ もう1セット追加`** ボタンから、当日の定期セットを上書きせず **`YYYY-MM-DD_set2`**（さらに実行すれば `_set3`, `_set4` ...）として重複排除済みの新しい 9 本を追加生成可能（プルダウンには `YYYY-MM-DD（追加 #2）` として表示）。14 日より前の未採用 MP3（追加セット含む）および 7 日以上前の既読キュー MP3 は自動削除（JSON・原稿・Research Log・履歴は永久保存）。
    - **待ち時間 0 秒の即キュー投入 ＆ 5 段階フィードバック**: `✨ Curator` タブからワンタップで事前音声化済み MP3 を即座にメイン再生キューへ追加（`status="ready"`、`tts_engine` 引き継ぎ）。5 段階評価＋理由チップ＋任意メモで Core 関心プロファイルを継続学習。Research Log の不採用記事も「＋ 自分で聴く」で通常キューへ投入可能。
 
@@ -92,10 +93,11 @@ Readout/
 ├── templates/
 │   └── index.html         # PWA UI テンプレート (3タブ: 再生キュー / Curator / 追加 (URL・PDF))
 ├── main.py                # FastAPI メインアプリケーション (Curator/PDF/キュー/Podcast RSS API)
+├── usage_tracker.py       # エコシステム共通 SQLite WAL API トークン・コスト記録モジュール
 ├── curator_sources.py     # Curator 情報ソース巡回・実アクセス検証・ペイウォール排除
-├── curator_engine.py      # Curator 7軸評価・枠別選考・元記事忠実リライト・逐次VOICEPEAK音声化・学習ループ
+├── curator_engine.py      # Curator 7軸評価・枠別選考・元記事忠実リライト(gpt-6-luna)・逐次VOICEPEAK音声化
 ├── queue_manager.py       # キュー永続化マネージャー (PDF削除連動)
-├── poc_pipeline.py        # 抽出・Gemini PDF/Webリライト・VOICEPEAK/Edge-TTS パイプライン
+├── poc_pipeline.py        # 抽出・gpt-6-luna Webリライト・Gemini PDFリライト・VOICEPEAK/Edge-TTS パイプライン
 ├── test_curator_verification.py   # Personal Knowledge Curator 自動検証テスト
 ├── test_voicepeak_verification.py # VOICEPEAK 統合・音声検証テストスクリプト
 ├── test_pdf_verification.py       # PDF 解析・VOICEPEAK 音声化結合テストスクリプト

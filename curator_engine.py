@@ -351,34 +351,49 @@ def _extract_json_block(text: str) -> Any:
     raise ValueError(f"Could not parse JSON from LLM output: {raw[:200]}")
 
 
-def _call_gemini_text(prompt: str, temperature: float = 0.5, max_output_tokens: int = 8192) -> str:
-    """Call Gemini with Readout's model fallback list."""
-    if not poc_pipeline.GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY is not set.")
-    from google import genai
-    from google.genai import types
+def _call_gemini_text(
+    prompt: str,
+    temperature: float = 0.5,
+    max_output_tokens: int = 8192,
+    feature: str = "curator_eval",
+) -> str:
+    """Call Gemini fallback (`gemini-3.5-flash-lite` -> `gemini-3.5-flash`) with `thinking_budget=0` and log usage."""
+    text, _used_model = poc_pipeline.call_gemini_text_fallback(
+        prompt,
+        max_output_tokens=max_output_tokens,
+        thinking_budget=0,
+        feature=feature,
+    )
+    return text
 
-    client = genai.Client(api_key=poc_pipeline.GEMINI_API_KEY)
-    models = [poc_pipeline.DEFAULT_MODEL] + [
-        m for m in poc_pipeline.FALLBACK_MODELS if m != poc_pipeline.DEFAULT_MODEL
-    ]
-    last_err: Optional[Exception] = None
-    for model in models:
-        try:
-            resp = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=temperature,
-                    max_output_tokens=max_output_tokens,
-                ),
-            )
-            if resp and resp.text:
-                return resp.text.strip()
-        except Exception as e:
-            print(f"  [Curator/Gemini] Model {model} failed: {e}")
-            last_err = e
-    raise RuntimeError(f"All Gemini models failed: {last_err}")
+
+def _call_llm_text(
+    prompt: str,
+    *,
+    max_completion_tokens: int = 8192,
+    feature: str = "curator_eval",
+    response_format: Optional[Dict[str, Any]] = None,
+) -> str:
+    """
+    Primary Curator LLM caller: OpenAI `gpt-6-luna` (`reasoning_effort="low"`, NO `temperature`),
+    automatically falling back to Gemini (`thinking_budget=0`) on failure. Logs every call to `usage_tracker`.
+    """
+    try:
+        return poc_pipeline.call_openai_chat(
+            prompt,
+            model=poc_pipeline.DEFAULT_TEXT_MODEL,
+            max_completion_tokens=max_completion_tokens,
+            reasoning_effort="low",
+            response_format=response_format,
+            feature=feature,
+        )
+    except Exception as e:
+        print(f"  [Curator/LLM] OpenAI {poc_pipeline.DEFAULT_TEXT_MODEL} failed ({e}); falling back to Gemini...")
+        return _call_gemini_text(
+            prompt,
+            max_output_tokens=max_completion_tokens,
+            feature=feature,
+        )
 
 
 def _format_candidates_for_prompt(candidates: List[Dict[str, Any]]) -> str:
@@ -590,10 +605,20 @@ def _evaluate_track(
 
     eval_map: Dict[int, Dict[str, Any]] = {}
     try:
-        raw = _call_gemini_text(prompt, temperature=0.3, max_output_tokens=4096)
+        raw = _call_llm_text(
+            prompt,
+            max_completion_tokens=4096,
+            feature="curator_eval",
+        )
         parsed = _extract_json_block(raw)
-        if isinstance(parsed, list):
-            for row in parsed:
+        rows = parsed
+        if isinstance(parsed, dict):
+            for v in parsed.values():
+                if isinstance(v, list):
+                    rows = v
+                    break
+        if isinstance(rows, list):
+            for row in rows:
                 if isinstance(row, dict) and "index" in row:
                     eval_map[int(row["index"])] = row
     except Exception as e:
@@ -871,11 +896,18 @@ def _generate_part_script(
 ) -> Dict[str, Any]:
     """
     Generate source-faithful, calm ear-friendly Japanese audio narration script for Core / Discovery / Wild Card.
+    Primary model: `gpt-6-luna` (`reasoning_effort="low"`, `max_completion_tokens=8192`, NO `temperature`),
+    with Gemini (`thinking_budget=0`) fallback. Logs usage (`app="Readout"`, `feature="curator_script"`).
     Returns dict with title_ja, why_selected, script_text, estimated_minutes.
     """
     prompt = build_part_script_prompt(part_type, candidate)
 
-    raw = _call_gemini_text(prompt, temperature=0.4, max_output_tokens=8192)
+    raw = _call_llm_text(
+        prompt,
+        max_completion_tokens=8192,
+        feature="curator_script",
+        response_format={"type": "json_object"},
+    )
     try:
         parsed = _extract_json_block(raw)
         title_ja = (parsed.get("title_ja") or candidate.get("title") or "無題").strip()
@@ -968,13 +1000,13 @@ def _save_combined_scripts_txt(date_str: str, parts: List[Dict[str, Any]]) -> Pa
 async def run_daily_curation(
     date_str: Optional[str] = None,
     synthesize_audio: bool = True,
-    enable_grounding: bool = True,
+    enable_grounding: Optional[bool] = None,
     append_set: bool = False,
 ) -> Dict[str, Any]:
     """
     Execute the complete Personal Knowledge Curator pipeline for `date_str` (default: today JST):
       1. Cleanup unadopted MP3s older than 14 days
-      2. Crawl & strictly verify candidates (RSS, OpenAlex, J-STAGE, Gemini Grounding),
+      2. Crawl & strictly verify candidates (RSS, OpenAlex, J-STAGE; Search Grounding disabled by default unless READOUT_ENABLE_SEARCH_GROUNDING=1),
          excluding seen history AND any items already selected in earlier sets of the same day
       3. Run 3 independent evaluations (Core, Discovery, Wild Card — Wild Card isolated from preferences)
       4. Slot-based selection (9 independent parts: Core×3, Discovery×3, Wild Card×3)
@@ -1537,15 +1569,23 @@ def main() -> None:
     parser.add_argument("--date", type=str, default=None, help="Target date YYYY-MM-DD (default: today JST)")
     parser.add_argument("--append-set", action="store_true", help="Append as YYYY-MM-DD_set2/_set3 if daily already exists")
     parser.add_argument("--no-audio", action="store_true", help="Skip TTS synthesis (scripts only)")
-    parser.add_argument("--no-grounding", action="store_true", help="Disable Gemini Search Grounding")
+    parser.add_argument("--enable-grounding", action="store_true", help="Explicitly enable Gemini Search Grounding")
+    parser.add_argument("--no-grounding", action="store_true", help="Explicitly disable Gemini Search Grounding (default)")
     args = parser.parse_args()
+
+    if args.no_grounding:
+        grounding_opt: Optional[bool] = False
+    elif args.enable_grounding:
+        grounding_opt = True
+    else:
+        grounding_opt = None  # Controlled by READOUT_ENABLE_SEARCH_GROUNDING (default False)
 
     if args.run:
         res = asyncio.run(
             run_daily_curation(
                 date_str=args.date,
                 synthesize_audio=not args.no_audio,
-                enable_grounding=not args.no_grounding,
+                enable_grounding=grounding_opt,
                 append_set=args.append_set,
             )
         )

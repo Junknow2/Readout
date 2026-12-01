@@ -24,6 +24,15 @@ import trafilatura
 from trafilatura.settings import use_config
 
 import poc_pipeline
+import usage_tracker
+
+
+def is_search_grounding_enabled() -> bool:
+    """
+    Google Search Grounding is disabled by default to avoid per-query grounding charges.
+    Set `READOUT_ENABLE_SEARCH_GROUNDING=1` in `.env` to opt in explicitly.
+    """
+    return os.getenv("READOUT_ENABLE_SEARCH_GROUNDING", "").strip().lower() in ("1", "true", "yes", "on")
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -648,15 +657,23 @@ def fetch_gemini_grounding_candidates(
         print(f"  [Curator/Grounding] Google Search Grounding unavailable: {e}")
         return []
 
+    grounding_model = "gemini-3.5-flash-lite"
     for prompt_text, track_hint in track_prompts:
         try:
             resp = client.models.generate_content(
-                model=poc_pipeline.DEFAULT_MODEL,
+                model=grounding_model,
                 contents=prompt_text,
                 config=types.GenerateContentConfig(
                     tools=[search_tool],
                     temperature=0.4,
+                    thinking_config=types.ThinkingConfig(thinking_budget=0),
                 ),
+            )
+            usage_tracker.log_gemini_response(
+                resp,
+                model=grounding_model,
+                app="Readout",
+                feature="curator_grounding",
             )
             # Extract real grounded URLs from grounding_metadata (never trust hallucinated URLs)
             g_chunks = []
@@ -700,11 +717,12 @@ def collect_and_verify_candidates(
     seen_urls: Set[str],
     seen_titles: Set[str],
     core_preference_summary: str = "",
-    enable_grounding: bool = True,
+    enable_grounding: Optional[bool] = None,
     max_verify_workers: int = 8,
 ) -> Dict[str, Any]:
     """
     Run full multi-source collection and strict Python-side verification.
+    `enable_grounding` defaults to `None` -> disabled unless `READOUT_ENABLE_SEARCH_GROUNDING=1` is set in env.
     Returns:
       {
         "verified": [ ... ],
@@ -713,6 +731,9 @@ def collect_and_verify_candidates(
         "stats": { ... },
       }
     """
+    use_grounding = (
+        is_search_grounding_enabled() if enable_grounding is None else bool(enable_grounding)
+    )
     raw_candidates: List[Dict[str, Any]] = []
 
     # 1. Priority RSS feeds
@@ -736,9 +757,9 @@ def collect_and_verify_candidates(
     ]
     raw_candidates.extend(fetch_jstage_candidates(jstage_queries, per_query=2))
 
-    # 4. Optional Gemini Google Search Grounding (Unknown sources, EN + JA)
+    # 4. Optional Gemini Google Search Grounding (disabled by default unless READOUT_ENABLE_SEARCH_GROUNDING=1)
     # Note: Wild Card grounding prompt deliberately omits core_preference_summary!
-    if enable_grounding:
+    if use_grounding:
         core_hint = (
             f"特に以下の関心軸に関連する無料公開の長文解説・調査記事を探してください: {core_preference_summary[:250]}"
             if core_preference_summary

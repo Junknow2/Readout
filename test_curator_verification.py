@@ -30,6 +30,7 @@ import curator_sources
 import main
 import poc_pipeline
 import queue_manager
+import usage_tracker
 
 
 def test_seven_axis_weighted_score():
@@ -233,7 +234,7 @@ def test_wildcard_anti_overfitting():
             ]
         )
 
-    with patch.object(curator_engine, "_call_gemini_text", side_effect=fake_gemini):
+    with patch.object(curator_engine, "_call_llm_text", side_effect=fake_gemini):
         curator_engine._evaluate_track(sample_cands, "wildcard", core_preference_summary=secret_pref)
 
     assert len(captured_prompts) == 1
@@ -1098,6 +1099,126 @@ def test_append_set_manual_extra_run():
     print("  PASS")
 
 
+def test_gpt6_luna_and_usage_tracker_and_grounding_off():
+    print("[Test 10] gpt-6-luna payload rules, Gemini fallback, Search Grounding default OFF, and SQLite usage_tracker...")
+    import sqlite3
+
+    # 1. Search Grounding MUST be disabled by default unless READOUT_ENABLE_SEARCH_GROUNDING=1
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("READOUT_ENABLE_SEARCH_GROUNDING", None)
+        assert curator_sources.is_search_grounding_enabled() is False
+        with (
+            patch.object(curator_sources, "fetch_priority_rss_candidates", return_value=[]),
+            patch.object(curator_sources, "fetch_openalex_candidates", return_value=[]),
+            patch.object(curator_sources, "fetch_jstage_candidates", return_value=[]),
+            patch.object(curator_sources, "fetch_gemini_grounding_candidates") as mock_grounding,
+        ):
+            curator_sources.collect_and_verify_candidates(set(), set(), "pref")
+            assert mock_grounding.call_count == 0, "fetch_gemini_grounding_candidates must NOT run by default!"
+
+    with patch.dict(os.environ, {"READOUT_ENABLE_SEARCH_GROUNDING": "1"}):
+        assert curator_sources.is_search_grounding_enabled() is True
+
+    # 2. Verify usage_tracker SQLite WAL logging and exact pricing math
+    tmp_dir = Path(tempfile.mkdtemp(prefix="readout_usage_test_"))
+    try:
+        tmp_db = tmp_dir / "api_usage.db"
+        row_oa = usage_tracker.log_openai_response(
+            {
+                "model": "gpt-6-luna",
+                "usage": {
+                    "prompt_tokens": 2000,
+                    "prompt_tokens_details": {"cached_tokens": 500},
+                    "completion_tokens": 1000,
+                    "completion_tokens_details": {"reasoning_tokens": 200},
+                },
+            },
+            model="gpt-6-luna",
+            app="Readout",
+            feature="curator_eval",
+            db_path=tmp_db,
+        )
+        assert row_oa is not None
+        # uncached=1500 * 0.10/1M = 0.00015; cached=500 * 0.01/1M = 0.000005; out=1000 * 0.50/1M = 0.0005 => 0.000655 USD
+        assert abs(row_oa["cost_usd"] - 0.000655) < 1e-9, f"Unexpected OpenAI cost_usd: {row_oa['cost_usd']}"
+        assert row_oa["cached_input_tokens"] == 500
+        assert row_oa["thinking_tokens"] == 200
+
+        fake_um = MagicMock(
+            prompt_token_count=1000,
+            tool_use_prompt_token_count=0,
+            cached_content_token_count=0,
+            candidates_token_count=400,
+            thoughts_token_count=100,
+        )
+        fake_gem_resp = MagicMock(usage_metadata=fake_um)
+        row_gm = usage_tracker.log_gemini_response(
+            fake_gem_resp,
+            model="gemini-3.8-flash",
+            app="Readout",
+            feature="pdf_rewrite",
+            db_path=tmp_db,
+        )
+        assert row_gm is not None
+        # in=1000 * 0.75/1M = 0.00075; (400+100)=500 * 3.75/1M = 0.001875 => 0.002625 USD
+        assert abs(row_gm["cost_usd"] - 0.002625) < 1e-9, f"Unexpected Gemini cost_usd: {row_gm['cost_usd']}"
+
+        conn = sqlite3.connect(str(tmp_db))
+        try:
+            mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+            assert mode.lower() == "wal", f"Expected WAL mode, got {mode}"
+            count = conn.execute("SELECT COUNT(*) FROM api_usage_logs").fetchone()[0]
+            assert count == 2
+        finally:
+            conn.close()
+
+        # 3. Verify call_openai_chat sends NO temperature, max_completion_tokens, reasoning_effort="low"
+        captured_req = {}
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            captured_req["url"] = url
+            captured_req["json"] = json
+            mock_r = MagicMock(status_code=200)
+            mock_r.json.return_value = {
+                "model": "gpt-6-luna",
+                "choices": [{"message": {"content": '{"title_ja":"テスト","why_selected":"理由","script_text":"原稿。"}'}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 50},
+            }
+            return mock_r
+
+        with (
+            patch("poc_pipeline.requests.post", side_effect=fake_post),
+            patch.object(poc_pipeline, "OPENAI_API_KEY", "test-key"),
+            patch.object(usage_tracker, "DB_PATH", tmp_db),
+        ):
+            out = curator_engine._call_llm_text(
+                "テストプロンプト",
+                max_completion_tokens=4096,
+                feature="curator_eval",
+                response_format={"type": "json_object"},
+            )
+            assert "テスト" in out
+            sent_payload = captured_req["json"]
+            assert sent_payload["model"] == "gpt-6-luna"
+            assert sent_payload["max_completion_tokens"] == 4096
+            assert sent_payload["reasoning_effort"] == "low"
+            assert "temperature" not in sent_payload, "temperature MUST NOT be passed to gpt-6-luna!"
+            assert "max_tokens" not in sent_payload, "max_tokens MUST NOT be used!"
+
+        # 4. Verify fallback to Gemini when OpenAI fails
+        with (
+            patch.object(poc_pipeline, "call_openai_chat", side_effect=RuntimeError("simulated OpenAI outage")),
+            patch.object(poc_pipeline, "call_gemini_text_fallback", return_value=("フォールバック成功原稿。", "gemini-3.5-flash-lite")) as mock_fb,
+        ):
+            fb_out = curator_engine._call_llm_text("テスト", max_completion_tokens=4096, feature="curator_eval")
+            assert fb_out == "フォールバック成功原稿。"
+            assert mock_fb.call_count == 1
+            assert mock_fb.call_args.kwargs["thinking_budget"] == 0
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_seven_axis_weighted_score()
     test_slot_based_selection()
@@ -1107,4 +1228,5 @@ if __name__ == "__main__":
     test_voicepeak_chunk_retry_and_engine_return()
     test_instant_enqueue_and_feedback_and_api()
     test_append_set_manual_extra_run()
+    test_gpt6_luna_and_usage_tracker_and_grounding_off()
     print("\n=== ALL CURATOR VERIFICATION TESTS PASSED ===")

@@ -255,7 +255,6 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
     queue_manager.update_item(item_id, status="processing")
     url = item.get("url", "")
     chosen_voice = voice or poc_pipeline.DEFAULT_VOICE
-    chosen_model = model or poc_pipeline.DEFAULT_MODEL
 
     try:
         is_pdf = (
@@ -281,7 +280,7 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
             rewritten = poc_pipeline.rewrite_pdf_for_audio(
                 pdf_bytes,
                 filename=orig_name,
-                model_name=chosen_model
+                model_name=model or poc_pipeline.DEFAULT_PDF_MODEL,
             )
             title = rewritten["title"]
             script_text = rewritten["script_text"]
@@ -310,12 +309,12 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
                 published_at=published_at,
             )
 
-            # Step B: Rewrite
+            # Step B: Rewrite (OpenAI gpt-6-luna primary, Gemini fallback)
             script_text = poc_pipeline.rewrite_for_audio(
                 title,
                 extracted["content"],
                 site_name=extracted.get("site_name", ""),
-                model_name=chosen_model,
+                model_name=model or poc_pipeline.DEFAULT_TEXT_MODEL,
                 published_at=published_at,
             )
 

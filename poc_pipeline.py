@@ -2,7 +2,7 @@
 """
 Readout - Minimal PoC Pipeline
 Step 1: URL Content Extraction (trafilatura + multipage crawler)
-Step 2: Ear-friendly Rewriting & Translation (Gemini 3.8 Flash)
+Step 2: Ear-friendly Rewriting & Translation (OpenAI gpt-6-luna primary for text, Gemini 3.8 Flash for PDF)
 Step 3: High-Quality Audio Synthesis (VOICEPEAK with Edge-TTS Fallback)
 """
 
@@ -34,25 +34,32 @@ from google import genai
 from google.genai import types
 import edge_tts
 
+import usage_tracker
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-# Load environment variables
-# Look in current directory first, fallback to LifeLog/.env if needed
+# Load environment variables:
+# Priority: Readout/.env -> C:\Users\Jun\Documents\Dev\.env -> LifeLog/.env
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
+DEV_ENV_PATH = BASE_DIR.parent / ".env"
 LIFELOG_ENV_PATH = BASE_DIR.parent / "LifeLog" / ".env"
 
-if ENV_PATH.exists():
-    load_dotenv(ENV_PATH)
-elif LIFELOG_ENV_PATH.exists():
-    load_dotenv(LIFELOG_ENV_PATH)
+for _env_file in (ENV_PATH, DEV_ENV_PATH, LIFELOG_ENV_PATH):
+    if _env_file.exists():
+        load_dotenv(_env_file, override=False)
 
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+OPENAI_CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions"
+DEFAULT_TEXT_MODEL = "gpt-6-luna"
+TEXT_FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+DEFAULT_PDF_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = DEFAULT_TEXT_MODEL
 FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 VOICEPEAK_PATH = Path(os.getenv("VOICEPEAK_PATH", r"C:\Program Files\VOICEPEAK\voicepeak.exe"))
 DEFAULT_VOICE = "Japanese Female 2"  # VOICEPEAK narrator
@@ -826,69 +833,193 @@ def extract_content_from_url(url: str, max_pages: int = 10) -> dict:
     return extract_multipage_content(url, max_pages=max_pages)
 
 
+def call_openai_chat(
+    prompt: str,
+    *,
+    model: str = DEFAULT_TEXT_MODEL,
+    max_completion_tokens: int = 8192,
+    reasoning_effort: str = "low",
+    response_format: Optional[dict] = None,
+    feature: str = "url_rewrite",
+    timeout: int = 120,
+) -> str:
+    """
+    Call OpenAI `/v1/chat/completions` for `gpt-6-luna`.
+    Strictly omits `temperature` (HTTP 400 on `gpt-6-luna` if != 1),
+    uses `max_completion_tokens` + `reasoning_effort`, and logs token usage to SQLite.
+    """
+    api_key = OPENAI_API_KEY or os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is not set.")
+
+    payload: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_completion_tokens": max_completion_tokens,
+        "reasoning_effort": reasoning_effort,
+    }
+    if response_format is not None:
+        payload["response_format"] = response_format
+
+    resp = requests.post(
+        OPENAI_CHAT_COMPLETIONS_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=timeout,
+    )
+    if resp.status_code >= 400:
+        err_snippet = (resp.text or "")[:300]
+        raise RuntimeError(f"OpenAI {model} returned HTTP {resp.status_code}: {err_snippet}")
+
+    data = resp.json()
+    usage_tracker.log_openai_response(data, model=model, app="Readout", feature=feature)
+
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError(f"OpenAI {model} returned no choices.")
+    content = ((choices[0].get("message") or {}).get("content") or "").strip()
+    if not content:
+        raise RuntimeError(f"OpenAI {model} returned empty content.")
+    return content
+
+
+def call_gemini_text_fallback(
+    prompt: str,
+    *,
+    max_output_tokens: int = 8192,
+    thinking_budget: int = 0,
+    feature: str = "url_rewrite",
+    models: Optional[list[str]] = None,
+) -> tuple[str, str]:
+    """
+    Call Gemini text models as fallback with `thinking_budget=0` and log usage.
+    Returns (text, model_used).
+    """
+    api_key = GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not set.")
+
+    client = genai.Client(api_key=api_key)
+    candidates = models or list(TEXT_FALLBACK_GEMINI_MODELS)
+    last_err: Optional[Exception] = None
+
+    for g_model in candidates:
+        try:
+            resp = client.models.generate_content(
+                model=g_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    max_output_tokens=max_output_tokens,
+                    thinking_config=types.ThinkingConfig(thinking_budget=thinking_budget),
+                ),
+            )
+            usage_tracker.log_gemini_response(resp, model=g_model, app="Readout", feature=feature)
+            if resp and resp.text and resp.text.strip():
+                return resp.text.strip(), g_model
+            raise RuntimeError(f"Gemini {g_model} returned empty text.")
+        except Exception as e:
+            print(f"  [-] Gemini fallback model {g_model} failed: {e}")
+            last_err = e
+
+    raise RuntimeError(f"All Gemini fallback models failed. Last error: {last_err}")
+
+
 def rewrite_for_audio(
     title: str,
     content: str,
     site_name: str = "",
-    model_name: str = DEFAULT_MODEL,
+    model_name: str = DEFAULT_TEXT_MODEL,
     published_at: Optional[str] = None,
 ) -> str:
-    """Rewrite extracted text into natural audio podcast script using Gemini."""
-    if not GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY is not set. Check .env file.")
-
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    
+    """
+    Rewrite extracted web article text into natural Japanese audio narration script.
+    Primary model: `gpt-6-luna` (`reasoning_effort="low"`, `max_completion_tokens=8192`, NO `temperature`).
+    Fallback: Gemini (`gemini-3.5-flash-lite` / `gemini-3.5-flash`) with `thinking_budget=0`.
+    """
     # Truncate content if excessively long (over 25000 chars)
     clipped_content = content[:25000] if len(content) > 25000 else content
 
     clean_site_name = site_name.strip() if site_name else "Web記事"
     prompt = PODCAST_REWRITE_PROMPT.format(site_name=clean_site_name, title=title, content=clipped_content)
-    
-    models_to_try = [model_name] + [m for m in FALLBACK_MODELS if m != model_name]
-    
-    last_error = None
-    for model in models_to_try:
+
+    req_model = (model_name or DEFAULT_TEXT_MODEL).strip()
+    try_openai_first = (not req_model) or req_model.startswith("gpt-") or req_model == DEFAULT_PDF_MODEL
+    openai_model = req_model if req_model.startswith("gpt-") else DEFAULT_TEXT_MODEL
+
+    last_error: Optional[Exception] = None
+
+    if try_openai_first:
         try:
-            print(f"[*] Step B: Rewriting content for ear listening with {model}...")
+            print(f"[*] Step B: Rewriting content for ear listening with {openai_model}...")
             t0 = time.time()
-            response = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.7,
-                )
+            script_text = call_openai_chat(
+                prompt,
+                model=openai_model,
+                max_completion_tokens=8192,
+                reasoning_effort="low",
+                feature="url_rewrite",
             )
-            script_text = response.text.strip()
             elapsed = time.time() - t0
-            print(f"  [+] Successfully generated script ({len(script_text)} chars) using {model} in {elapsed:.2f}s")
+            print(f"  [+] Successfully generated script ({len(script_text)} chars) using {openai_model} in {elapsed:.2f}s")
             sanitized = sanitize_script_for_tts(script_text)
             return inject_published_date_into_script(sanitized, published_at)
         except Exception as e:
-            print(f"  [-] Failed with model {model}: {e}")
+            print(f"  [-] Primary OpenAI model {openai_model} failed ({e}); falling back to Gemini...")
             last_error = e
 
-    raise RuntimeError(f"All Gemini models failed. Last error: {last_error}")
+    gemini_candidates = (
+        [req_model] + [m for m in TEXT_FALLBACK_GEMINI_MODELS if m != req_model]
+        if (req_model and not req_model.startswith("gpt-") and req_model != DEFAULT_PDF_MODEL)
+        else list(TEXT_FALLBACK_GEMINI_MODELS)
+    )
+    try:
+        t0 = time.time()
+        print(f"[*] Step B (Fallback): Rewriting content with Gemini ({gemini_candidates[0]})...")
+        script_text, used_g_model = call_gemini_text_fallback(
+            prompt,
+            max_output_tokens=8192,
+            thinking_budget=0,
+            feature="url_rewrite",
+            models=gemini_candidates,
+        )
+        elapsed = time.time() - t0
+        print(f"  [+] Successfully generated script ({len(script_text)} chars) using {used_g_model} in {elapsed:.2f}s")
+        sanitized = sanitize_script_for_tts(script_text)
+        return inject_published_date_into_script(sanitized, published_at)
+    except Exception as e:
+        last_error = e
+
+    raise RuntimeError(f"All text rewrite models (OpenAI + Gemini fallback) failed. Last error: {last_error}")
 
 
 def rewrite_pdf_for_audio(
     pdf_bytes: bytes,
     filename: str = "",
-    model_name: str = DEFAULT_MODEL
+    model_name: str = DEFAULT_PDF_MODEL
 ) -> dict:
     """
     Rewrite PDF document into natural audio podcast narration script using Gemini multimodal input.
     Extracts document title, excludes footnotes/references/headers/footers, and rewrites body for listening.
+    Uses bounded `ThinkingConfig(thinking_budget=512)` and logs token usage to SQLite.
     Returns dict containing 'title', 'script_text', 'published_at', and 'model'.
     """
-    if not GEMINI_API_KEY:
+    api_key = GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
+    if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not set. Check .env file.")
 
     published_at = extract_pdf_creation_date(pdf_bytes)
-    client = genai.Client(api_key=GEMINI_API_KEY)
+    client = genai.Client(api_key=api_key)
     pdf_part = types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")
 
-    models_to_try = [model_name] + [m for m in FALLBACK_MODELS if m != model_name]
+    primary_pdf_model = (
+        model_name
+        if (model_name and not model_name.startswith("gpt-"))
+        else DEFAULT_PDF_MODEL
+    )
+    models_to_try = [primary_pdf_model] + [m for m in FALLBACK_MODELS if m != primary_pdf_model]
 
     last_error = None
     for model in models_to_try:
@@ -900,8 +1031,10 @@ def rewrite_pdf_for_audio(
                 contents=[pdf_part, PDF_REWRITE_PROMPT],
                 config=types.GenerateContentConfig(
                     temperature=0.7,
+                    thinking_config=types.ThinkingConfig(thinking_budget=512),
                 )
             )
+            usage_tracker.log_gemini_response(response, model=model, app="Readout", feature="pdf_rewrite")
             raw_text = response.text.strip()
             elapsed = time.time() - t0
             print(f"  [+] Successfully generated PDF script ({len(raw_text)} chars) using {model} in {elapsed:.2f}s")
@@ -1239,20 +1372,21 @@ def run_pdf_pipeline(
     output_mp3_path: Path,
     filename: str = "",
     voice: str = DEFAULT_VOICE,
-    model: str = DEFAULT_MODEL,
+    model: str = DEFAULT_PDF_MODEL,
     engine: str = DEFAULT_TTS_ENGINE
 ) -> dict:
     """Run full PDF pipeline: Multimodal Gemini rewrite -> TTS (VOICEPEAK with Edge-TTS fallback)."""
     total_t0 = time.time()
+    effective_pdf_model = model if (model and not model.startswith("gpt-")) else DEFAULT_PDF_MODEL
     print("=" * 60)
     print("Readout PDF Pipeline Starting")
     print(f"Filename: {filename}")
     print(f"TTS Engine: {engine}")
     print(f"Voice / Narrator: {voice}")
-    print(f"LLM Model: {model}")
+    print(f"LLM Model: {effective_pdf_model}")
     print("=" * 60)
 
-    rewritten = rewrite_pdf_for_audio(pdf_bytes, filename=filename, model_name=model)
+    rewritten = rewrite_pdf_for_audio(pdf_bytes, filename=filename, model_name=effective_pdf_model)
     title = rewritten["title"]
     script_text = rewritten["script_text"]
 
@@ -1277,7 +1411,7 @@ def run_pdf_pipeline(
         "total_time_seconds": total_time,
         "engine": used_engine,
         "voice": voice,
-        "model": model,
+        "model": rewritten.get("model", effective_pdf_model),
     }
 
     print("=" * 60)
