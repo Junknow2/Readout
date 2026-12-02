@@ -1447,6 +1447,120 @@ def test_eval_excerpt_2200_and_verify_cap_60():
     print("  PASS")
 
 
+def test_round_robin_source_interleaving():
+    print("[Test 15] Source-level round-robin interleaving with date-based rotation...")
+    # 1. Direct helper test: 15 sources x 4 items each -> top 16 must cover all 15 unique sources
+    mock_15x4 = []
+    for s_idx in range(15):
+        for item_idx in range(4):
+            mock_15x4.append(
+                {
+                    "title": f"Source{s_idx:02d} Item {item_idx}",
+                    "url": f"https://src{s_idx:02d}.example.com/item-{item_idx}",
+                    "source_name": f"Source {s_idx:02d}",
+                    "track_hint": "core",
+                    "discovery_channel": "priority_rss",
+                }
+            )
+
+    day1 = curator_sources.interleave_candidates_round_robin(mock_15x4, target_date="2026-12-02")
+    day2 = curator_sources.interleave_candidates_round_robin(mock_15x4, target_date="2026-12-03")
+
+    assert len(day1) == 60 and len(day2) == 60
+    top16_day1 = day1[:16]
+    unique_sources_day1 = {c["source_name"] for c in top16_day1}
+    assert len(unique_sources_day1) == 15, (
+        f"Expected all 15 sources in top 16, got {len(unique_sources_day1)}: {unique_sources_day1}"
+    )
+    # First 15 items are depth-0 from each source; 16th item is depth-1 from the rotated starting source
+    assert all(c["title"].endswith("Item 0") for c in day1[:15])
+    assert day1[15]["title"].endswith("Item 1")
+    assert day1[15]["source_name"] == day1[0]["source_name"]
+
+    # Different dates must rotate starting source order
+    assert day1[0]["source_name"] != day2[0]["source_name"], (
+        f"Expected rotation across dates, both started with {day1[0]['source_name']}"
+    )
+    assert len({c["source_name"] for c in day2[:16]}) == 15
+
+    # 2. End-to-end collect_and_verify_candidates test with 15 Core + 7 Discovery + 7 Wild Card + OpenAlex + J-STAGE
+    rss_cands = []
+    for feed in curator_sources.PRIORITY_FEEDS:
+        for i in range(4):
+            rss_cands.append(
+                {
+                    "title": f"{feed['name']} Article {i}",
+                    "url": f"https://{feed['domain']}/rr-test-{i}",
+                    "source_name": feed["name"],
+                    "track_hint": feed["track_hint"],
+                    "discovery_channel": "priority_rss",
+                }
+            )
+    oa_cands = [
+        {
+            "title": f"OA {t} {i}",
+            "url": f"https://openalex.org/{t}-{i}",
+            "source_name": "Journal (OpenAlex)",
+            "track_hint": t,
+            "discovery_channel": "openalex_api",
+        }
+        for t in ("core", "discovery", "wildcard")
+        for i in range(2)
+    ]
+    js_cands = [
+        {
+            "title": f"JS {t} {i}",
+            "url": f"https://www.jstage.jst.go.jp/{t}-{i}",
+            "source_name": "学会誌 (J-STAGE)",
+            "track_hint": t,
+            "discovery_channel": "jstage_api",
+        }
+        for t in ("core", "discovery", "wildcard")
+        for i in range(2)
+    ]
+
+    def fake_verify(cand):
+        c = dict(cand)
+        c["verified"] = True
+        c["status"] = "verified"
+        c["content"] = "Valid round-robin body " * 80
+        c["content_length"] = 1840
+        c["access_type"] = "free_full_text"
+        return c
+
+    with (
+        patch.object(curator_sources, "fetch_priority_rss_candidates", return_value=rss_cands),
+        patch.object(curator_sources, "fetch_openalex_candidates", return_value=oa_cands),
+        patch.object(curator_sources, "fetch_jstage_candidates", return_value=js_cands),
+        patch.object(curator_sources, "verify_and_extract_candidate", side_effect=fake_verify),
+    ):
+        res = curator_sources.collect_and_verify_candidates(
+            set(), set(), enable_grounding=False, rotation_date="2026-12-03"
+        )
+
+    assert res["stats"]["deduped_checked"] == 60
+    assert res["stats"]["verified_count"] == 60
+    core_rss_sources = {
+        c["source_name"]
+        for c in res["verified"]
+        if c["track_hint"] == "core" and c["discovery_channel"] == "priority_rss"
+    }
+    disc_rss_sources = {
+        c["source_name"]
+        for c in res["verified"]
+        if c["track_hint"] == "discovery" and c["discovery_channel"] == "priority_rss"
+    }
+    wc_rss_sources = {
+        c["source_name"]
+        for c in res["verified"]
+        if c["track_hint"] == "wildcard" and c["discovery_channel"] == "priority_rss"
+    }
+    assert len(core_rss_sources) == 15, f"Expected all 15 Core RSS sources, got {len(core_rss_sources)}"
+    assert len(disc_rss_sources) == 7, f"Expected all 7 Discovery RSS sources, got {len(disc_rss_sources)}"
+    assert len(wc_rss_sources) == 7, f"Expected all 7 Wild Card RSS sources, got {len(wc_rss_sources)}"
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_seven_axis_weighted_score()
     test_slot_based_selection()
@@ -1461,4 +1575,5 @@ if __name__ == "__main__":
     test_openalex_jstage_rotation_and_filters()
     test_30_day_skip_list()
     test_eval_excerpt_2200_and_verify_cap_60()
+    test_round_robin_source_interleaving()
     print("\n=== ALL CURATOR VERIFICATION TESTS PASSED ===")

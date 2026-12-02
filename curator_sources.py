@@ -684,6 +684,16 @@ def is_non_paper_jstage_title(title: str) -> bool:
     return bool(JSTAGE_NON_PAPER_RE.search(cleaned))
 
 
+def _resolve_rotation_date(target_date: Optional[str] = None) -> date:
+    """Resolve YYYY-MM-DD target_date string to a date object, defaulting to today (JST)."""
+    if target_date:
+        try:
+            return datetime.strptime(target_date[:10], "%Y-%m-%d").date()
+        except ValueError:
+            pass
+    return datetime.now(timezone(timedelta(hours=9))).date()
+
+
 def select_daily_queries(
     pool: List[Tuple[str, str]],
     per_track: int = 2,
@@ -693,14 +703,7 @@ def select_daily_queries(
     Deterministically rotate queries by date (JST), selecting `per_track` queries
     per track (core / discovery / wildcard) from `pool`.
     """
-    if target_date:
-        try:
-            ref_date = datetime.strptime(target_date[:10], "%Y-%m-%d").date()
-        except ValueError:
-            ref_date = datetime.now(timezone(timedelta(hours=9))).date()
-    else:
-        ref_date = datetime.now(timezone(timedelta(hours=9))).date()
-
+    ref_date = _resolve_rotation_date(target_date)
     ordinal = ref_date.toordinal()
     by_track: Dict[str, List[Tuple[str, str]]] = {"core": [], "discovery": [], "wildcard": []}
     for q, track in pool:
@@ -716,6 +719,43 @@ def select_daily_queries(
         for i in range(count):
             selected.append(items[(start + i) % len(items)])
     return selected
+
+
+def interleave_candidates_round_robin(
+    candidates: List[Dict[str, Any]],
+    target_date: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Group candidates by `source_name`, normalize feed order deterministically
+    (PRIORITY_FEEDS order first, then insertion order), rotate the starting source
+    by `target_date` (JST), and interleave in round-robin order (1st item from every
+    source, then 2nd item from every source, ...).
+    """
+    if len(candidates) <= 1:
+        return list(candidates)
+
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for cand in candidates:
+        key = (cand.get("source_name") or cand.get("domain") or "unknown").strip() or "unknown"
+        groups.setdefault(key, []).append(cand)
+
+    feed_order = {f["name"]: idx for idx, f in enumerate(PRIORITY_FEEDS)}
+    default_rank = len(PRIORITY_FEEDS)
+    source_keys = list(groups.keys())
+    source_keys.sort(key=lambda name: feed_order.get(name, default_rank))
+
+    ref_date = _resolve_rotation_date(target_date)
+    offset = ref_date.toordinal() % len(source_keys)
+    rotated_keys = source_keys[offset:] + source_keys[:offset]
+
+    interleaved: List[Dict[str, Any]] = []
+    max_depth = max(len(groups[k]) for k in rotated_keys)
+    for depth in range(max_depth):
+        for k in rotated_keys:
+            bucket = groups[k]
+            if depth < len(bucket):
+                interleaved.append(bucket[depth])
+    return interleaved
 
 
 def fetch_priority_rss_candidates(
@@ -1140,12 +1180,15 @@ def collect_and_verify_candidates(
             track_items = by_track.get(t, [])
             oa_items = [c for c in track_items if c.get("discovery_channel") == "openalex_api"]
             js_items = [c for c in track_items if c.get("discovery_channel") == "jstage_api"]
-            other_items = [
-                c for c in track_items
-                if c.get("discovery_channel") not in ("openalex_api", "jstage_api")
-            ]
+            other_items = interleave_candidates_round_robin(
+                [
+                    c for c in track_items
+                    if c.get("discovery_channel") not in ("openalex_api", "jstage_api")
+                ],
+                target_date=rotation_date,
+            )
             chosen: List[Dict[str, Any]] = []
-            # Reserve up to 2 OpenAlex + 2 J-STAGE per track, fill remaining 16+ from RSS/other
+            # Reserve up to 2 OpenAlex + 2 J-STAGE per track, fill remaining 16+ from round-robin RSS/other
             chosen.extend(oa_items[:2])
             chosen.extend(js_items[:2])
             rem = per_track_quota - len(chosen)
