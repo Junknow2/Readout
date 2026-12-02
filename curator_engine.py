@@ -110,6 +110,7 @@ def ensure_dirs() -> None:
             {
                 "seen_urls": [],
                 "seen_titles": [],
+                "skipped_urls": {},
                 "feedback": [],
                 "core_preference_summary": DEFAULT_CORE_PREFERENCE,
                 "updated_at": datetime.now(JST).isoformat(),
@@ -151,11 +152,115 @@ def _update_status(**kwargs: Any) -> None:
         _CURATOR_STATUS.update(kwargs)
 
 
+SKIP_URL_TTL_DAYS = 30
+LOW_SCORE_SKIP_THRESHOLD = 2.2
+
+
+def prune_skipped_urls(
+    skipped_urls: Optional[Dict[str, Any]],
+    today: Optional[Any] = None,
+    ttl_days: int = SKIP_URL_TTL_DAYS,
+) -> Dict[str, Dict[str, str]]:
+    """
+    Remove entries older than `ttl_days` (default 30 days) from `skipped_urls`
+    and normalize URL keys.
+    """
+    if not isinstance(skipped_urls, dict):
+        return {}
+    if today is None:
+        ref_date = datetime.now(JST).date()
+    elif isinstance(today, datetime):
+        ref_date = today.date()
+    elif isinstance(today, str):
+        try:
+            ref_date = datetime.strptime(today[:10], "%Y-%m-%d").date()
+        except ValueError:
+            ref_date = datetime.now(JST).date()
+    else:
+        ref_date = today
+
+    pruned: Dict[str, Dict[str, str]] = {}
+    for raw_url, meta in skipped_urls.items():
+        n_url = curator_sources.normalize_url(str(raw_url or ""))
+        if not n_url:
+            continue
+        if isinstance(meta, dict):
+            date_str = str(meta.get("skipped_at") or "").strip()
+            reason = str(meta.get("reason") or "skipped").strip()
+        elif isinstance(meta, str):
+            date_str = meta.strip()
+            reason = "skipped"
+        else:
+            continue
+        try:
+            entry_date = datetime.strptime(date_str[:10], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if (ref_date - entry_date).days >= ttl_days:
+            continue
+        pruned[n_url] = {"skipped_at": entry_date.strftime("%Y-%m-%d"), "reason": reason}
+    return pruned
+
+
+def get_active_skipped_urls(
+    history: Dict[str, Any],
+    today: Optional[Any] = None,
+    ttl_days: int = SKIP_URL_TTL_DAYS,
+) -> Set[str]:
+    """Return set of active (non-expired) skipped normalized URLs from history."""
+    pruned = prune_skipped_urls(history.get("skipped_urls"), today=today, ttl_days=ttl_days)
+    history["skipped_urls"] = pruned
+    return set(pruned.keys())
+
+
+def record_skipped_urls(
+    history: Dict[str, Any],
+    rejected: List[Dict[str, Any]],
+    evaluated_by_url: Dict[str, Dict[str, Any]],
+    today_str: Optional[str] = None,
+    low_score_threshold: float = LOW_SCORE_SKIP_THRESHOLD,
+    ttl_days: int = SKIP_URL_TTL_DAYS,
+) -> int:
+    """
+    Record verification-rejected URLs and low-score (< 2.2) evaluated URLs in `history["skipped_urls"]`
+    for 30 days. Good articles (`weighted_score >= 2.2`) are NOT added so they remain eligible.
+    Automatically prunes entries older than `ttl_days`.
+    """
+    ref_day_str = (today_str or today_jst_str())[:10]
+    pruned = prune_skipped_urls(history.get("skipped_urls"), today=ref_day_str, ttl_days=ttl_days)
+
+    # 1. Verification-rejected candidates (exclude already_seen / skipped_recently)
+    for r in rejected or ():
+        reason = str(r.get("rejection_reason") or "unknown").strip()
+        if reason in ("already_seen", "skipped_recently"):
+            continue
+        n_url = curator_sources.normalize_url(r.get("url", ""))
+        if not n_url:
+            continue
+        pruned[n_url] = {"skipped_at": ref_day_str, "reason": f"rejected:{reason}"}
+
+    # 2. Evaluated candidates strictly below low_score_threshold (2.2)
+    for raw_url, cand in (evaluated_by_url or {}).items():
+        n_url = curator_sources.normalize_url(cand.get("url") or raw_url)
+        if not n_url:
+            continue
+        try:
+            score = float(cand.get("weighted_score", 0.0))
+        except (TypeError, ValueError):
+            score = 0.0
+        if score < low_score_threshold:
+            pruned[n_url] = {"skipped_at": ref_day_str, "reason": f"low_score:{score:.2f}"}
+
+    history["skipped_urls"] = pruned
+    return len(pruned)
+
+
 def load_history() -> Dict[str, Any]:
     ensure_dirs()
     data = _read_json(HISTORY_FILE, {}) or {}
     data.setdefault("seen_urls", [])
     data.setdefault("seen_titles", [])
+    data["skipped_urls"] = prune_skipped_urls(data.get("skipped_urls"))
     data.setdefault("feedback", [])
     data.setdefault("core_preference_summary", DEFAULT_CORE_PREFERENCE)
     return data
@@ -396,10 +501,33 @@ def _call_llm_text(
         )
 
 
+EVAL_EXCERPT_HEAD_CHARS = 1300
+EVAL_EXCERPT_TAIL_CHARS = 900
+EVAL_EXCERPT_MAX_CHARS = EVAL_EXCERPT_HEAD_CHARS + EVAL_EXCERPT_TAIL_CHARS
+
+
+def build_eval_excerpt(
+    content: str,
+    head_chars: int = EVAL_EXCERPT_HEAD_CHARS,
+    tail_chars: int = EVAL_EXCERPT_TAIL_CHARS,
+) -> str:
+    """
+    Build evaluation excerpt: head 1,300 chars + tail 900 chars (total 2,200 chars of body).
+    If content length is <= 2,200 chars, returns the full text without duplication.
+    """
+    text = re.sub(r"\s+", " ", (content or "")).strip()
+    max_total = head_chars + tail_chars
+    if len(text) <= max_total:
+        return text
+    head = text[:head_chars].rstrip()
+    tail = text[-tail_chars:].lstrip()
+    return f"{head} ... [中略] ... {tail}"
+
+
 def _format_candidates_for_prompt(candidates: List[Dict[str, Any]]) -> str:
     blocks = []
     for idx, c in enumerate(candidates):
-        snippet = (c.get("content") or "")[:900].replace("\n", " ")
+        snippet = build_eval_excerpt(c.get("content") or "")
         blocks.append(
             f"[{idx}] Title: {c.get('title')}\n"
             f"Source: {c.get('source_name')} | Author: {c.get('author') or '不明'} | "
@@ -441,7 +569,7 @@ def build_core_evaluation_prompt(
 【選定方針（重要）】
 - 本枠は他枠（Discovery / Wild Card）とは完全に独立しています。他枠と共通テーマに無理やり寄せる必要は一切なく、この1枠単体で「経営者・マーケティングリサーチ／インサイト実務家としての知的好奇心・HBR的満足感」を最大化する最高品質の記事を高く評価してください。
 - 読者の過去の高評価テーマ・好まれた理由・メモの傾向に強く合致する記事は `interest_fit` を高く、逆に「既知だった」「抽象的すぎ」など低評価傾向に該当する記事は厳しめに評価してください。
-- 純粋に難解な学術アブストラクトだけの記事（Access: open_abstract）より、十分な本文と具体例・実証データ・実務的洞察を持つ良質な論考記事（Knowledge at Wharton, MIT SMR, Behavioral Scientist, The Conversation, Works in Progress, Our World in Data, Greenbook, Quirk's, RIETI 等の free_full_text）を優先的に高く評価してください。
+- 純粋に難解な学術アブストラクトだけの記事（Access: open_abstract）より、十分な本文と具体例・実証データ・実務的洞察を持つ良質な論考記事（MIT SMR, HBS Working Knowledge, LSE Business Review, Behavioral Scientist, The Conversation, Works in Progress, Our World in Data, Ipsos, Pew Research, RIETI 等の free_full_text）を優先的に高く評価してください。
 
 {_EVAL_QUALITY_CRITERIA}
 
@@ -499,7 +627,7 @@ def build_discovery_evaluation_prompt(
 
 【選定方針（重要）】
 - 本枠は他枠（Core / Wild Card）と完全に独立しています。共通テーマに無理やり寄せる必要は一切なく、この1枠単体で「経営者・マーケティングリサーチ／インサイト実務家としての知的好奇心・HBR的満足感」と視野の広がりを最大化する記事を高く評価してください。
-- 純粋に難解な学術アブストラクトだけの記事（Access: open_abstract）より、十分な本文と具体例・実証データ・豊かなストーリーと洞察を持つ良質な論考記事（Knowledge at Wharton, MIT SMR, Behavioral Scientist, The Conversation, Works in Progress, Our World in Data, Greenbook, Quirk's, RIETI 等の free_full_text）を優先的に高く評価してください。
+- 純粋に難解な学術アブストラクトだけの記事（Access: open_abstract）より、十分な本文と具体例・実証データ・豊かなストーリーと洞察を持つ良質な論考記事（MIT SMR, HBS Working Knowledge, LSE Business Review, Behavioral Scientist, The Conversation, Works in Progress, Our World in Data, Ipsos, Pew Research, RIETI 等の free_full_text）を優先的に高く評価してください。
 
 {_EVAL_QUALITY_CRITERIA}
 
@@ -1058,6 +1186,10 @@ async def run_daily_curation(
         for t in same_day_titles:
             seen_titles.add(t.strip().lower())
 
+        # Exclude 30-day skipped URLs (verification-rejected or low-score < 2.2)
+        active_skipped_urls = get_active_skipped_urls(history, today=base_day)
+        crawl_excluded_urls = seen_urls | active_skipped_urls
+
         core_pref = history.get("core_preference_summary") or DEFAULT_CORE_PREFERENCE
 
         # Phase 1: Crawl & verify sources
@@ -1068,7 +1200,7 @@ async def run_daily_curation(
         )
         crawl_res = await asyncio.to_thread(
             curator_sources.collect_and_verify_candidates,
-            seen_urls,
+            crawl_excluded_urls,
             seen_titles,
             core_pref,
             enable_grounding,
@@ -1104,9 +1236,9 @@ async def run_daily_curation(
             progress=35,
         )
         core_eval, disc_eval, wc_eval = await asyncio.gather(
-            asyncio.to_thread(_evaluate_track, core_bucket[:16], "core", core_pref),
-            asyncio.to_thread(_evaluate_track, disc_bucket[:16], "discovery", core_pref),
-            asyncio.to_thread(_evaluate_track, wc_bucket[:16], "wildcard", ""),
+            asyncio.to_thread(_evaluate_track, core_bucket[:20], "core", core_pref),
+            asyncio.to_thread(_evaluate_track, disc_bucket[:20], "discovery", core_pref),
+            asyncio.to_thread(_evaluate_track, wc_bucket[:20], "wildcard", ""),
         )
 
         # Phase 3: Slot-based selection (9 parts: Core×3, Discovery×3, Wild Card×3)
@@ -1268,7 +1400,7 @@ async def run_daily_curation(
         _atomic_write_json(rlog_path, research_log)
         _save_combined_scripts_txt(target_date, parts)
 
-        # Update seen_urls / seen_titles in history.json for selected items
+        # Update seen_urls / seen_titles & 30-day skipped_urls in history.json
         for p in parts:
             src_url = (p.get("source") or {}).get("url") or ""
             orig_title = (p.get("source") or {}).get("original_title") or ""
@@ -1280,6 +1412,7 @@ async def run_daily_curation(
                 nt = orig_title.strip().lower()
                 if nt not in history["seen_titles"]:
                     history["seen_titles"].append(nt)
+        record_skipped_urls(history, rejected, all_eval_by_url, today_str=base_day)
         save_history(history)
 
         # Phase 5: Incremental VOICEPEAK TTS synthesis — publish each part immediately upon completion!

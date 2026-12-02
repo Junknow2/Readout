@@ -1219,6 +1219,234 @@ def test_gpt6_luna_and_usage_tracker_and_grounding_off():
     print("  PASS")
 
 
+def test_rss_scan_25_and_non_article_filter():
+    print("[Test 11] RSS 25-entry scan, seen/skipped bypass, and non-article filtering...")
+    assert 24 <= len(curator_sources.PRIORITY_FEEDS) <= 30, (
+        f"Expected 24..30 priority feeds, got {len(curator_sources.PRIORITY_FEEDS)}"
+    )
+    assert curator_sources.RSS_SCAN_LIMIT == 25
+
+    # Non-article filter checks
+    assert curator_sources.is_non_article_rss_item("We're hiring a Senior Research Analyst", "https://example.com/post")
+    assert curator_sources.is_non_article_rss_item("Upcoming Webinar: AI in 2027", "https://example.com/post")
+    assert curator_sources.is_non_article_rss_item("シンポジウム開催のご案内", "https://example.com/post")
+    assert curator_sources.is_non_article_rss_item("採用情報・スタッフ募集", "https://example.com/post")
+    assert curator_sources.is_non_article_rss_item("Normal Title", "https://www.rieti.go.jp/jp/events/26121002/info.html")
+    assert not curator_sources.is_non_article_rss_item(
+        "Why Organizational Incentives Fail in Field Experiments",
+        "https://sloanreview.mit.edu/article/incentives-field-experiments/",
+    )
+
+    # Build a synthetic 25-entry RSS feed:
+    # - entries 0..9: already seen
+    # - entries 10..14: non-articles (jobs/events)
+    # - entries 15..20: fresh valid articles (should pick top 4: 15, 16, 17, 18)
+    fake_entries = []
+    seen_urls = set()
+    for i in range(10):
+        u = f"https://mockfeed.example.com/seen-{i}"
+        seen_urls.add(u)
+        fake_entries.append({"title": f"Seen Article {i}", "link": u, "summary": "old"})
+    for i in range(5):
+        fake_entries.append({
+            "title": f"Upcoming Webinar #{i} - Register Now",
+            "link": f"https://mockfeed.example.com/events/webinar-{i}",
+            "summary": "event",
+        })
+    for i in range(6):
+        fake_entries.append({
+            "title": f"Fresh Deep Essay {i}",
+            "link": f"https://mockfeed.example.com/fresh-{i}",
+            "summary": "fresh body",
+        })
+
+    fake_feed = [
+        {
+            "name": "Mock Feed",
+            "url": "https://mockfeed.example.com/rss.xml",
+            "category": "management",
+            "track_hint": "core",
+            "lang": "en",
+            "domain": "mockfeed.example.com",
+        }
+    ]
+    mock_resp = MagicMock(status_code=200, content=b"<rss/>")
+    mock_parsed = MagicMock(entries=fake_entries)
+    with (
+        patch.object(curator_sources, "PRIORITY_FEEDS", fake_feed),
+        patch("curator_sources.requests.get", return_value=mock_resp),
+        patch("curator_sources.feedparser.parse", return_value=mock_parsed),
+    ):
+        res = curator_sources.fetch_priority_rss_candidates(
+            max_per_feed=4,
+            scan_limit=25,
+            excluded_urls=seen_urls,
+        )
+    assert len(res) == 4, f"Expected 4 fresh items from deep scan, got {len(res)}"
+    assert [r["title"] for r in res] == [
+        "Fresh Deep Essay 0",
+        "Fresh Deep Essay 1",
+        "Fresh Deep Essay 2",
+        "Fresh Deep Essay 3",
+    ]
+    print("  PASS")
+
+
+def test_openalex_jstage_rotation_and_filters():
+    print("[Test 12] OpenAlex/J-STAGE daily rotation, pubyearfrom=2020, and J-STAGE non-paper filter...")
+    assert 16 <= len(curator_sources.OPENALEX_QUERY_POOL) <= 20
+    assert 12 <= len(curator_sources.JSTAGE_QUERY_POOL) <= 16
+
+    # Daily rotation produces different queries on consecutive days
+    oa_day1 = curator_sources.select_daily_queries(curator_sources.OPENALEX_QUERY_POOL, per_track=2, target_date="2026-12-01")
+    oa_day2 = curator_sources.select_daily_queries(curator_sources.OPENALEX_QUERY_POOL, per_track=2, target_date="2026-12-02")
+    assert len(oa_day1) == 6 and len(oa_day2) == 6
+    assert set(oa_day1) != set(oa_day2), "OpenAlex queries did not rotate across days"
+
+    js_day1 = curator_sources.select_daily_queries(curator_sources.JSTAGE_QUERY_POOL, per_track=2, target_date="2026-12-01")
+    js_day2 = curator_sources.select_daily_queries(curator_sources.JSTAGE_QUERY_POOL, per_track=2, target_date="2026-12-02")
+    assert len(js_day1) == 6 and len(js_day2) == 6
+    assert set(js_day1) != set(js_day2), "J-STAGE queries did not rotate across days"
+
+    # J-STAGE non-paper filter checks
+    for bad in ("書評：新しい組織論", "第52回学会報告", "巻頭言：特集にあたって", "編集後記", "Book Review: Strategy", "追悼 〇〇先生"):
+        assert curator_sources.is_non_paper_jstage_title(bad), f"Should reject non-paper title: {bad}"
+    for good in ("日本企業における動的ケイパビリティの実証分析", "消費者行動と価格弾力性のフィールド実験"):
+        assert not curator_sources.is_non_paper_jstage_title(good), f"Should accept paper title: {good}"
+
+    # Verify fetch_jstage_candidates passes pubyearfrom=2020 and skips non-papers
+    xml_body = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/">
+      <entry>
+        <title>書評：経営戦略の新潮流</title>
+        <link href="https://www.jstage.jst.go.jp/article/bad/1"/>
+        <prism:publicationName>テスト学会誌</prism:publicationName>
+        <prism:publicationDate>2025</prism:publicationDate>
+      </entry>
+      <entry>
+        <title>巻頭言</title>
+        <link href="https://www.jstage.jst.go.jp/article/bad/2"/>
+        <prism:publicationName>テスト学会誌</prism:publicationName>
+        <prism:publicationDate>2025</prism:publicationDate>
+      </entry>
+      <entry>
+        <title>組織学習と意思決定メカニズムの計量分析</title>
+        <link href="https://www.jstage.jst.go.jp/article/good/1"/>
+        <prism:publicationName>組織科学</prism:publicationName>
+        <prism:publicationDate>2025</prism:publicationDate>
+      </entry>
+    </feed>""".encode("utf-8")
+
+    captured_params = {}
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        captured_params.update(params or {})
+        return MagicMock(status_code=200, content=xml_body)
+
+    with patch("curator_sources.requests.get", side_effect=fake_get):
+        js_items = curator_sources.fetch_jstage_candidates([("組織 意思決定", "core")], per_query=2, pubyearfrom=2020)
+
+    assert captured_params.get("pubyearfrom") == "2020", f"Missing pubyearfrom=2020: {captured_params}"
+    assert len(js_items) == 1
+    assert js_items[0]["title"] == "組織学習と意思決定メカニズムの計量分析"
+    print("  PASS")
+
+
+def test_30_day_skip_list():
+    print("[Test 13] 30-day skip list (rejected & score < 2.2 recorded, >= 2.2 kept eligible, >30d auto-pruned)...")
+    history = {
+        "seen_urls": [],
+        "seen_titles": [],
+        "skipped_urls": {
+            "https://old.example.com/expired": {"skipped_at": "2026-10-01", "reason": "low_score:1.50"},
+            "https://recent.example.com/still-skipped": {"skipped_at": "2026-11-20", "reason": "rejected:http_404"},
+        },
+        "feedback": [],
+    }
+    rejected = [
+        {"url": "https://bad.example.com/paywall", "rejection_reason": "paywall_text_detected"},
+        {"url": "https://seen.example.com/old", "rejection_reason": "already_seen"},
+    ]
+    evaluated_by_url = {
+        "https://low.example.com/weak": {"url": "https://low.example.com/weak", "weighted_score": 2.15},
+        "https://good.example.com/borderline": {"url": "https://good.example.com/borderline", "weighted_score": 2.20},
+        "https://good.example.com/strong": {"url": "https://good.example.com/strong", "weighted_score": 3.85},
+    }
+
+    curator_engine.record_skipped_urls(history, rejected, evaluated_by_url, today_str="2026-12-02")
+    sk = history["skipped_urls"]
+
+    # Expired (>30 days) auto-pruned
+    assert "https://old.example.com/expired" not in sk, "Expired >30d entry should be pruned"
+    # Active (<30 days) preserved
+    assert "https://recent.example.com/still-skipped" in sk
+    # Verification-rejected recorded, already_seen NOT recorded
+    assert "https://bad.example.com/paywall" in sk
+    assert "https://seen.example.com/old" not in sk
+    # Low score (< 2.2) recorded; >= 2.2 NOT recorded
+    assert "https://low.example.com/weak" in sk
+    assert "https://good.example.com/borderline" not in sk, "weighted_score == 2.2 must NOT be skipped"
+    assert "https://good.example.com/strong" not in sk, "Good article (>= 2.2) must NOT be skipped"
+
+    # After 30 days (2027-01-01), entries from 2026-12-02 expire
+    active_later = curator_engine.get_active_skipped_urls(history, today="2027-01-01")
+    assert "https://low.example.com/weak" not in active_later
+    assert "https://bad.example.com/paywall" not in active_later
+    print("  PASS")
+
+
+def test_eval_excerpt_2200_and_verify_cap_60():
+    print("[Test 14] 2,200-char eval excerpt (1300 head + 900 tail, no overlap) & verify cap 60...")
+    # Short text (<= 2200) -> full text without duplication
+    short_text = "A" * 1800
+    ex_short = curator_engine.build_eval_excerpt(short_text)
+    assert ex_short == short_text and "[中略]" not in ex_short
+
+    exact_text = "B" * 2200
+    ex_exact = curator_engine.build_eval_excerpt(exact_text)
+    assert ex_exact == exact_text and "[中略]" not in ex_exact
+
+    # Long text (> 2200) -> head 1300 + tail 900
+    long_text = ("H" * 1300) + ("M" * 2000) + ("T" * 900)
+    ex_long = curator_engine.build_eval_excerpt(long_text)
+    assert "[中略]" in ex_long
+    assert ex_long.startswith("H" * 1300)
+    assert ex_long.endswith("T" * 900)
+    assert "M" not in ex_long
+
+    # Verify cap == 60
+    assert curator_sources.MAX_VERIFY_CANDIDATES == 60
+    many_rss = [
+        {
+            "title": f"Article {i}",
+            "url": f"https://cap.example.com/{i}",
+            "track_hint": ("core", "discovery", "wildcard")[i % 3],
+            "source_name": "CapTest",
+        }
+        for i in range(90)
+    ]
+
+    def fake_verify(cand):
+        c = dict(cand)
+        c["verified"] = True
+        c["status"] = "verified"
+        c["content"] = "Valid body " * 100
+        c["content_length"] = 1100
+        c["access_type"] = "free_full_text"
+        return c
+
+    with (
+        patch.object(curator_sources, "fetch_priority_rss_candidates", return_value=many_rss),
+        patch.object(curator_sources, "fetch_openalex_candidates", return_value=[]),
+        patch.object(curator_sources, "fetch_jstage_candidates", return_value=[]),
+        patch.object(curator_sources, "verify_and_extract_candidate", side_effect=fake_verify),
+    ):
+        res = curator_sources.collect_and_verify_candidates(set(), set(), enable_grounding=False)
+    assert res["stats"]["deduped_checked"] == 60, f"Expected cap 60, got {res['stats']['deduped_checked']}"
+    assert res["stats"]["verified_count"] == 60
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_seven_axis_weighted_score()
     test_slot_based_selection()
@@ -1229,4 +1457,8 @@ if __name__ == "__main__":
     test_instant_enqueue_and_feedback_and_api()
     test_append_set_manual_extra_run()
     test_gpt6_luna_and_usage_tracker_and_grounding_off()
+    test_rss_scan_25_and_non_article_filter()
+    test_openalex_jstage_rotation_and_filters()
+    test_30_day_skip_list()
+    test_eval_excerpt_2200_and_verify_cap_60()
     print("\n=== ALL CURATOR VERIFICATION TESTS PASSED ===")

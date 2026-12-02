@@ -15,7 +15,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import feedparser
@@ -44,17 +44,9 @@ REQUEST_HEADERS = {
     "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
 }
 
-# Priority RSS / Atom Sources organized by editorial track
+# Priority RSS / Atom Sources organized by editorial track (29 verified HTTP 200 full-text / OA feeds)
 PRIORITY_FEEDS: List[Dict[str, Any]] = [
-    # --- 経営・組織・戦略 (Core) ---
-    {
-        "name": "Knowledge at Wharton",
-        "url": "https://knowledge.wharton.upenn.edu/feed/",
-        "category": "management",
-        "track_hint": "core",
-        "lang": "en",
-        "domain": "knowledge.wharton.upenn.edu",
-    },
+    # --- 経営・組織・戦略 (Core: Management / Strategy / Governance) ---
     {
         "name": "MIT Sloan Management Review",
         "url": "https://sloanreview.mit.edu/feed/",
@@ -64,13 +56,120 @@ PRIORITY_FEEDS: List[Dict[str, Any]] = [
         "domain": "sloanreview.mit.edu",
     },
     {
-        "name": "RIETI コラム",
-        "url": "https://www.rieti.go.jp/jp/rss/columns.xml",
+        "name": "Harvard Business School Working Knowledge",
+        "url": "https://hbswk.hbs.edu/rss/rss.xml",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "hbswk.hbs.edu",
+    },
+    {
+        "name": "LSE Business Review",
+        "url": "https://blogs.lse.ac.uk/businessreview/feed/",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "blogs.lse.ac.uk",
+    },
+    {
+        "name": "Stanford Social Innovation Review",
+        "url": "https://ssir.org/site/rss_2.0",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "ssir.org",
+    },
+    {
+        "name": "ProMarket (Stigler Center Booth)",
+        "url": "https://www.promarket.org/feed/",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.promarket.org",
+    },
+    {
+        "name": "Harvard Law CorpGov",
+        "url": "https://corpgov.law.harvard.edu/feed/",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "corpgov.law.harvard.edu",
+    },
+    {
+        "name": "RIETI",
+        "url": "https://www.rieti.go.jp/jp/rss/index.rdf",
         "category": "management",
         "track_hint": "core",
         "lang": "ja",
         "domain": "www.rieti.go.jp",
     },
+    {
+        "name": "One Useful Thing (Ethan Mollick)",
+        "url": "https://www.oneusefulthing.org/feed",
+        "category": "tech_management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.oneusefulthing.org",
+    },
+    # --- マーケティング・市場調査データ (Core: Marketing & Survey Research) ---
+    {
+        "name": "Ipsos",
+        "url": "https://www.ipsos.com/en/rss.xml",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.ipsos.com",
+    },
+    {
+        "name": "YouGov US",
+        "url": "https://today.yougov.com/rss",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "today.yougov.com",
+    },
+    {
+        "name": "Pew Research Center",
+        "url": "https://www.pewresearch.org/feed/",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.pewresearch.org",
+    },
+    {
+        "name": "Marketing Dive",
+        "url": "https://www.marketingdive.com/feeds/news/",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.marketingdive.com",
+    },
+    # --- テック・AI 戦略 (Core: Tech & AI) ---
+    {
+        "name": "Benedict Evans",
+        "url": "https://www.ben-evans.com/benedictevans?format=rss",
+        "category": "tech_strategy",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.ben-evans.com",
+    },
+    {
+        "name": "IEEE Spectrum",
+        "url": "https://spectrum.ieee.org/feeds/feed.rss",
+        "category": "tech_strategy",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "spectrum.ieee.org",
+    },
+    {
+        "name": "Publickey",
+        "url": "https://www.publickey1.jp/atom.xml",
+        "category": "tech_strategy",
+        "track_hint": "core",
+        "lang": "ja",
+        "domain": "www.publickey1.jp",
+    },
+    # --- 隣接領域・行動科学・経済・社会システム (Discovery) ---
     {
         "name": "Behavioral Scientist",
         "url": "https://behavioralscientist.org/feed/",
@@ -87,32 +186,48 @@ PRIORITY_FEEDS: List[Dict[str, Any]] = [
         "lang": "en",
         "domain": "theconversation.com",
     },
-    # --- マーケティング・リサーチ (Core) ---
     {
-        "name": "Greenbook",
-        "url": "https://www.greenbook.org/mr/feed/",
-        "category": "marketing_research",
-        "track_hint": "core",
+        "name": "NBER Working Papers",
+        "url": "https://www.nber.org/rss/new.xml",
+        "category": "economics_research",
+        "track_hint": "discovery",
         "lang": "en",
-        "domain": "www.greenbook.org",
+        "domain": "www.nber.org",
+        "allow_abstract_only": True,
     },
     {
-        "name": "Quirk's Marketing Research",
-        "url": "https://www.quirks.com/rss",
-        "category": "marketing_research",
-        "track_hint": "core",
+        "name": "Construction Physics",
+        "url": "https://www.construction-physics.com/feed",
+        "category": "systems_industry",
+        "track_hint": "discovery",
         "lang": "en",
-        "domain": "www.quirks.com",
+        "domain": "www.construction-physics.com",
     },
     {
-        "name": "ESOMAR Research World",
-        "url": "https://researchworld.com/feed/",
-        "category": "marketing_research",
-        "track_hint": "core",
+        "name": "Noahpinion",
+        "url": "https://www.noahpinion.blog/feed",
+        "category": "economics_policy",
+        "track_hint": "discovery",
         "lang": "en",
-        "domain": "researchworld.com",
+        "domain": "www.noahpinion.blog",
     },
-    # --- 幅広い知的発見 (Discovery / Wild Card) ---
+    {
+        "name": "Freakonomics",
+        "url": "https://freakonomics.com/feed/",
+        "category": "behavioral_economics",
+        "track_hint": "discovery",
+        "lang": "en",
+        "domain": "freakonomics.com",
+    },
+    {
+        "name": "Visual Capitalist",
+        "url": "https://www.visualcapitalist.com/feed/",
+        "category": "data_markets",
+        "track_hint": "discovery",
+        "lang": "en",
+        "domain": "www.visualcapitalist.com",
+    },
+    # --- 幅広い知的発見 (Wild Card: Data Essays, Science, History, Culture) ---
     {
         "name": "Our World in Data",
         "url": "https://ourworldindata.org/atom.xml",
@@ -130,13 +245,44 @@ PRIORITY_FEEDS: List[Dict[str, Any]] = [
         "domain": "worksinprogress.co",
     },
     {
-        "name": "NBER Working Papers",
-        "url": "https://www.nber.org/rss/new.xml",
-        "category": "economics_research",
-        "track_hint": "discovery",
+        "name": "Asimov Press",
+        "url": "https://www.asimov.press/feed",
+        "category": "science_biotech",
+        "track_hint": "wildcard",
         "lang": "en",
-        "domain": "www.nber.org",
-        "allow_abstract_only": True,
+        "domain": "www.asimov.press",
+    },
+    {
+        "name": "Asterisk Magazine",
+        "url": "https://asteriskmag.com/feed",
+        "category": "progress_society",
+        "track_hint": "wildcard",
+        "lang": "en",
+        "domain": "asteriskmag.com",
+    },
+    {
+        "name": "Quanta Magazine",
+        "url": "https://www.quantamagazine.org/feed/",
+        "category": "science_math",
+        "track_hint": "wildcard",
+        "lang": "en",
+        "domain": "www.quantamagazine.org",
+    },
+    {
+        "name": "Public Domain Review",
+        "url": "https://publicdomainreview.org/rss.xml",
+        "category": "history_culture",
+        "track_hint": "wildcard",
+        "lang": "en",
+        "domain": "publicdomainreview.org",
+    },
+    {
+        "name": "Pudding.cool",
+        "url": "https://pudding.cool/rss.xml",
+        "category": "data_journalism",
+        "track_hint": "wildcard",
+        "lang": "en",
+        "domain": "pudding.cool",
     },
 ]
 
@@ -440,23 +586,178 @@ def _parse_feed_date(entry: Any) -> str:
     return ""
 
 
-def fetch_priority_rss_candidates(max_per_feed: int = 4) -> List[Dict[str, Any]]:
-    """Fetch recent items from priority RSS/Atom feeds in parallel."""
+RSS_SCAN_LIMIT = 25
+RSS_MAX_PER_FEED = 4
+MAX_VERIFY_CANDIDATES = 60
+
+# Non-article RSS filter patterns (job postings, recruitment, events, webinars, notices)
+NON_ARTICLE_TITLE_RE = re.compile(
+    r"(?:"
+    r"\b(?:we['’]re\s+hiring|now\s+hiring|job\s+opening|career\s+opportunit|call\s+for\s+(?:papers|submissions|applications)"
+    r"|register\s+now|upcoming\s+webinar|join\s+our\s+webinar|live\s+webinar|event\s+announcement"
+    r"|conference\s+registration|apply\s+now|fellowship\s+application|internship\s+opportunity)\b"
+    r"|^(?:webinar|event|seminar|symposium|announcement|notice|job|career)\s*[:：\-]"
+    r"|求人|採用情報|募集要項|スタッフ募集|インターン募集|参加者募集|ウェビナー開催|セミナー開催"
+    r"|シンポジウム開催|イベント開催|開催のご案内|開催のお知らせ|公募のお知らせ|お詫びと訂正|メンテナンスのお知らせ"
+    r")",
+    re.IGNORECASE,
+)
+
+NON_ARTICLE_URL_RE = re.compile(
+    r"/(?:events?|webinars?|careers?|jobs?|recruiting|seminars?|symposiums?|press-releases?)(?:/|$|\?)",
+    re.IGNORECASE,
+)
+
+# Non-paper / short-review J-STAGE title filter patterns
+JSTAGE_NON_PAPER_RE = re.compile(
+    r"(?:"
+    r"書評|新刊紹介|図書紹介|学会報告|大会報告|研究会報告|シンポジウム報告|年次報告|活動報告|受賞報告"
+    r"|巻頭言|編集後記|編集委員会|追悼|訃報|総目次|目次|正誤表|訂正|会告|事務局から|お知らせ|座談会"
+    r"|抄録集|講演要旨|ポスター発表|文献紹介"
+    r"|\b(?:book\s+review|editorial|erratum|corrigendum|obituary|preface|foreword|table\s+of\s+contents)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# OpenAlex daily rotation query pool (18 queries: 6 Core / 6 Discovery / 6 Wild Card)
+OPENALEX_QUERY_POOL: List[Tuple[str, str]] = [
+    # Core (6)
+    ("organizational strategy decision making innovation", "core"),
+    ("consumer behavior marketing research field experiment", "core"),
+    ("pricing strategy brand equity customer retention empirical", "core"),
+    ("corporate governance executive leadership firm performance", "core"),
+    ("generative artificial intelligence workplace productivity organizations", "core"),
+    ("survey methodology market research causal inference", "core"),
+    # Discovery (6)
+    ("collective intelligence complex systems adaptation", "discovery"),
+    ("behavioral economics nudge choice architecture field study", "discovery"),
+    ("social norms trust cooperation institutions", "discovery"),
+    ("judgment decision making cognitive bias heuristics", "discovery"),
+    ("labor markets automation skills economic transition", "discovery"),
+    ("network effects platform competition digital economy", "discovery"),
+    # Wild Card (6)
+    ("history of science urban evolution ecology", "wildcard"),
+    ("cultural evolution language history human cognition", "wildcard"),
+    ("infrastructure energy transition industrial history", "wildcard"),
+    ("sleep neuroscience memory learning longitudinal", "wildcard"),
+    ("biodiversity ecosystem resilience climate adaptation", "wildcard"),
+    ("demography aging longevity public health trends", "wildcard"),
+]
+
+# J-STAGE daily rotation query pool (15 queries: 5 Core / 5 Discovery / 5 Wild Card)
+JSTAGE_QUERY_POOL: List[Tuple[str, str]] = [
+    # Core (5)
+    ("組織 意思決定 経営戦略", "core"),
+    ("マーケティング 消費者行動 リサーチ", "core"),
+    ("イノベーション 組織学習 動的ケイパビリティ", "core"),
+    ("ブランド 価格戦略 購買行動 実証", "core"),
+    ("生成AI 生産性 組織変革 業務", "core"),
+    # Discovery (5)
+    ("行動経済学 社会心理学 意思決定", "discovery"),
+    ("人的資本 労働市場 働き方 実証分析", "discovery"),
+    ("プラットフォーム ネットワーク外部性 競争戦略", "discovery"),
+    ("社会関係資本 信頼 協力行動 実験", "discovery"),
+    ("因果推論 フィールド実験 政策評価", "discovery"),
+    # Wild Card (5)
+    ("科学史 認知科学 複雑系", "wildcard"),
+    ("都市計画 交通 人口動態 歴史", "wildcard"),
+    ("生態系 進化 生物多様性 ネットワーク", "wildcard"),
+    ("睡眠 記憶 脳科学 学習", "wildcard"),
+    ("技術史 エネルギー インフラ 社会変容", "wildcard"),
+]
+
+
+def is_non_article_rss_item(title: str, url: str = "") -> bool:
+    """Return True if an RSS item is a job posting, recruitment notice, or event/webinar announcement."""
+    if title and NON_ARTICLE_TITLE_RE.search(title.strip()):
+        return True
+    if url and NON_ARTICLE_URL_RE.search(url.strip()):
+        return True
+    return False
+
+
+def is_non_paper_jstage_title(title: str) -> bool:
+    """Return True if a J-STAGE title is a book review, conference report, preface, editorial note, etc."""
+    cleaned = (title or "").strip()
+    if len(cleaned) < 4:
+        return True
+    return bool(JSTAGE_NON_PAPER_RE.search(cleaned))
+
+
+def select_daily_queries(
+    pool: List[Tuple[str, str]],
+    per_track: int = 2,
+    target_date: Optional[str] = None,
+) -> List[Tuple[str, str]]:
+    """
+    Deterministically rotate queries by date (JST), selecting `per_track` queries
+    per track (core / discovery / wildcard) from `pool`.
+    """
+    if target_date:
+        try:
+            ref_date = datetime.strptime(target_date[:10], "%Y-%m-%d").date()
+        except ValueError:
+            ref_date = datetime.now(timezone(timedelta(hours=9))).date()
+    else:
+        ref_date = datetime.now(timezone(timedelta(hours=9))).date()
+
+    ordinal = ref_date.toordinal()
+    by_track: Dict[str, List[Tuple[str, str]]] = {"core": [], "discovery": [], "wildcard": []}
+    for q, track in pool:
+        by_track.setdefault(track, []).append((q, track))
+
+    selected: List[Tuple[str, str]] = []
+    for track in ("core", "discovery", "wildcard"):
+        items = by_track.get(track) or []
+        if not items:
+            continue
+        count = min(per_track, len(items))
+        start = (ordinal * count) % len(items)
+        for i in range(count):
+            selected.append(items[(start + i) % len(items)])
+    return selected
+
+
+def fetch_priority_rss_candidates(
+    max_per_feed: int = RSS_MAX_PER_FEED,
+    scan_limit: int = RSS_SCAN_LIMIT,
+    excluded_urls: Optional[Set[str]] = None,
+    excluded_titles: Optional[Set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Fetch recent unread items from priority RSS/Atom feeds in parallel.
+    Scans up to `scan_limit` entries per feed, skipping non-article announcements
+    and already-seen/skipped URLs & titles, returning up to `max_per_feed` fresh items per feed.
+    """
     candidates: List[Dict[str, Any]] = []
+    norm_excluded_urls = {normalize_url(u) for u in (excluded_urls or ()) if u}
+    norm_excluded_titles = {t.strip().lower() for t in (excluded_titles or ()) if isinstance(t, str) and t.strip()}
 
     def _fetch_one(feed_cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
+        seen_local_urls: Set[str] = set()
         try:
             resp = requests.get(feed_cfg["url"], headers=REQUEST_HEADERS, timeout=10)
             if resp.status_code >= 400:
                 print(f"  [Curator/RSS] {feed_cfg['name']} HTTP {resp.status_code}")
                 return items
             parsed = feedparser.parse(resp.content)
-            for entry in parsed.entries[:max_per_feed]:
+            for entry in (parsed.entries or [])[:scan_limit]:
+                if len(items) >= max_per_feed:
+                    break
                 link = (entry.get("link") or "").strip()
                 title = (entry.get("title") or "").strip()
                 if not link or not title:
                     continue
+                if is_non_article_rss_item(title, link):
+                    continue
+                n_link = normalize_url(link)
+                n_title = title.lower()
+                if not n_link or n_link in seen_local_urls:
+                    continue
+                if n_link in norm_excluded_urls or (n_title and n_title in norm_excluded_titles):
+                    continue
+                seen_local_urls.add(n_link)
                 summary = re.sub(r"<[^>]+>", " ", entry.get("summary") or entry.get("description") or "")
                 summary = re.sub(r"\s+", " ", summary).strip()
                 author = (entry.get("author") or "").strip()
@@ -479,12 +780,12 @@ def fetch_priority_rss_candidates(max_per_feed: int = 4) -> List[Dict[str, Any]]
             print(f"  [Curator/RSS] Error fetching {feed_cfg['name']}: {e}")
         return items
 
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=10) as ex:
         futures = [ex.submit(_fetch_one, cfg) for cfg in PRIORITY_FEEDS]
         for fut in as_completed(futures):
             candidates.extend(fut.result())
 
-    print(f"[Curator/Sources] Priority RSS fetched {len(candidates)} raw candidates")
+    print(f"[Curator/Sources] Priority RSS fetched {len(candidates)} raw candidates (scan_limit={scan_limit})")
     return candidates
 
 
@@ -573,9 +874,11 @@ def fetch_openalex_candidates(
 def fetch_jstage_candidates(
     queries: List[Tuple[str, str]],
     per_query: int = 3,
+    pubyearfrom: int = 2020,
 ) -> List[Dict[str, Any]]:
     """
-    Search J-STAGE free public API for Japanese academic papers.
+    Search J-STAGE free public API for Japanese academic papers (`pubyearfrom=2020`),
+    filtering out book reviews, conference reports, prefaces, editorial notes, and other non-papers.
     queries: list of (japanese_query, track_hint)
     """
     candidates: List[Dict[str, Any]] = []
@@ -583,12 +886,14 @@ def fetch_jstage_candidates(
         "atom": "http://www.w3.org/2005/Atom",
         "prism": "http://prismstandard.org/namespaces/basic/2.0/",
     }
+    fetch_count = max(per_query * 3, 6)
     for query, track_hint in queries:
         try:
             params = {
                 "service": "3",
                 "text": query,
-                "count": str(per_query),
+                "count": str(fetch_count),
+                "pubyearfrom": str(pubyearfrom),
             }
             resp = requests.get(
                 "https://api.jstage.jst.go.jp/searchapi/do",
@@ -599,12 +904,17 @@ def fetch_jstage_candidates(
             if resp.status_code != 200:
                 continue
             root = ET.fromstring(resp.content)
+            added_for_query = 0
             for entry in root.findall("atom:entry", ns):
+                if added_for_query >= per_query:
+                    break
                 title_el = entry.find("atom:title", ns)
                 link_el = entry.find("atom:link", ns)
                 title = (title_el.text or "").strip() if title_el is not None else ""
                 url = (link_el.attrib.get("href", "") or "").strip() if link_el is not None else ""
                 if not title or not url:
+                    continue
+                if is_non_paper_jstage_title(title):
                     continue
                 author_els = entry.findall("atom:author/atom:name", ns)
                 authors = ", ".join((a.text or "").strip() for a in author_els[:3] if a.text)
@@ -629,6 +939,7 @@ def fetch_jstage_candidates(
                         "discovery_channel": "jstage_api",
                     }
                 )
+                added_for_query += 1
         except Exception as e:
             print(f"  [Curator/J-STAGE] Query '{query}' failed: {e}")
     print(f"[Curator/Sources] J-STAGE fetched {len(candidates)} raw candidates")
@@ -719,6 +1030,8 @@ def collect_and_verify_candidates(
     core_preference_summary: str = "",
     enable_grounding: Optional[bool] = None,
     max_verify_workers: int = 8,
+    skipped_urls: Optional[Set[str]] = None,
+    rotation_date: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Run full multi-source collection and strict Python-side verification.
@@ -734,28 +1047,30 @@ def collect_and_verify_candidates(
     use_grounding = (
         is_search_grounding_enabled() if enable_grounding is None else bool(enable_grounding)
     )
+    norm_seen_urls = {normalize_url(u) for u in seen_urls if u}
+    norm_skipped_urls = {normalize_url(u) for u in (skipped_urls or ()) if u}
+    norm_seen_titles = {t.strip().lower() for t in seen_titles if t}
+    all_excluded_urls = norm_seen_urls | norm_skipped_urls
+
     raw_candidates: List[Dict[str, Any]] = []
 
-    # 1. Priority RSS feeds
-    raw_candidates.extend(fetch_priority_rss_candidates(max_per_feed=4))
+    # 1. Priority RSS feeds (scan up to 25 entries, skip seen/skipped & non-articles, take top 4 unread)
+    raw_candidates.extend(
+        fetch_priority_rss_candidates(
+            max_per_feed=RSS_MAX_PER_FEED,
+            scan_limit=RSS_SCAN_LIMIT,
+            excluded_urls=all_excluded_urls,
+            excluded_titles=norm_seen_titles,
+        )
+    )
 
-    # 2. OpenAlex free academic API (Core + Discovery + Wild Card)
-    openalex_queries = [
-        ("organizational strategy decision making innovation", "core"),
-        ("consumer behavior marketing research field experiment", "core"),
-        ("collective intelligence complex systems adaptation", "discovery"),
-        ("history of science urban evolution ecology", "wildcard"),
-    ]
+    # 2. OpenAlex free academic API (daily rotation over 18-query pool)
+    openalex_queries = select_daily_queries(OPENALEX_QUERY_POOL, per_track=2, target_date=rotation_date)
     raw_candidates.extend(fetch_openalex_candidates(openalex_queries, per_query=3))
 
-    # 3. J-STAGE Japanese free academic API (Core + Discovery + Wild Card)
-    jstage_queries = [
-        ("組織 意思決定 経営戦略", "core"),
-        ("マーケティング 消費者行動 リサーチ", "core"),
-        ("行動経済学 社会心理学 意思決定", "discovery"),
-        ("科学史 認知科学 複雑系", "wildcard"),
-    ]
-    raw_candidates.extend(fetch_jstage_candidates(jstage_queries, per_query=2))
+    # 3. J-STAGE Japanese free academic API (daily rotation over 15-query pool, pubyearfrom=2020)
+    jstage_queries = select_daily_queries(JSTAGE_QUERY_POOL, per_track=2, target_date=rotation_date)
+    raw_candidates.extend(fetch_jstage_candidates(jstage_queries, per_query=2, pubyearfrom=2020))
 
     # 4. Optional Gemini Google Search Grounding (disabled by default unless READOUT_ENABLE_SEARCH_GROUNDING=1)
     # Note: Wild Card grounding prompt deliberately omits core_preference_summary!
@@ -779,12 +1094,10 @@ def collect_and_verify_candidates(
         ]
         raw_candidates.extend(fetch_gemini_grounding_candidates(grounding_prompts))
 
-    # Deduplicate by normalized URL and exclude already-seen URLs/titles
+    # Deduplicate by normalized URL and exclude already-seen / 30-day skipped URLs & titles
     deduped: List[Dict[str, Any]] = []
     rejected: List[Dict[str, Any]] = []
     seen_in_batch: Set[str] = set()
-    norm_seen_urls = {normalize_url(u) for u in seen_urls if u}
-    norm_seen_titles = {t.strip().lower() for t in seen_titles if t}
 
     for cand in raw_candidates:
         n_url = normalize_url(cand.get("url", ""))
@@ -792,6 +1105,15 @@ def collect_and_verify_candidates(
         if not n_url or n_url in seen_in_batch:
             continue
         seen_in_batch.add(n_url)
+
+        if n_url in norm_skipped_urls and n_url not in norm_seen_urls:
+            r = dict(cand)
+            r["verified"] = False
+            r["status"] = "rejected"
+            r["rejection_reason"] = "skipped_recently"
+            r["access_type"] = "rejected"
+            rejected.append(r)
+            continue
 
         if n_url in norm_seen_urls or (n_title and n_title in norm_seen_titles):
             r = dict(cand)
@@ -804,16 +1126,41 @@ def collect_and_verify_candidates(
 
         deduped.append(cand)
 
-    # Cap verification batch to keep runtime crisp (~45 candidates max, balanced across tracks)
-    if len(deduped) > 48:
+    # Cap verification batch to MAX_VERIFY_CANDIDATES (60), balanced across tracks (20 each)
+    # while ensuring rotated OpenAlex & J-STAGE candidates get represented alongside priority RSS.
+    if len(deduped) > MAX_VERIFY_CANDIDATES:
         by_track: Dict[str, List[Dict[str, Any]]] = {"core": [], "discovery": [], "wildcard": []}
         for c in deduped:
             t = c.get("track_hint", "discovery")
             by_track.setdefault(t, []).append(c)
+        per_track_quota = MAX_VERIFY_CANDIDATES // 3
         balanced: List[Dict[str, Any]] = []
+        overflow: List[Dict[str, Any]] = []
         for t in ("core", "discovery", "wildcard"):
-            balanced.extend(by_track.get(t, [])[:16])
-        deduped = balanced
+            track_items = by_track.get(t, [])
+            oa_items = [c for c in track_items if c.get("discovery_channel") == "openalex_api"]
+            js_items = [c for c in track_items if c.get("discovery_channel") == "jstage_api"]
+            other_items = [
+                c for c in track_items
+                if c.get("discovery_channel") not in ("openalex_api", "jstage_api")
+            ]
+            chosen: List[Dict[str, Any]] = []
+            # Reserve up to 2 OpenAlex + 2 J-STAGE per track, fill remaining 16+ from RSS/other
+            chosen.extend(oa_items[:2])
+            chosen.extend(js_items[:2])
+            rem = per_track_quota - len(chosen)
+            chosen.extend(other_items[:rem])
+            # Backfill within track if still under per_track_quota
+            leftovers = other_items[rem:] + oa_items[2:] + js_items[2:]
+            if len(chosen) < per_track_quota and leftovers:
+                need = per_track_quota - len(chosen)
+                chosen.extend(leftovers[:need])
+                leftovers = leftovers[need:]
+            balanced.extend(chosen)
+            overflow.extend(leftovers)
+        if len(balanced) < MAX_VERIFY_CANDIDATES and overflow:
+            balanced.extend(overflow[: MAX_VERIFY_CANDIDATES - len(balanced)])
+        deduped = balanced[:MAX_VERIFY_CANDIDATES]
 
     verified: List[Dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=max_verify_workers) as ex:
