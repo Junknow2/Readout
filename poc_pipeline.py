@@ -85,6 +85,7 @@ PODCAST_REWRITE_PROMPT = """\
    - 専門用語が出るときは、簡単な補足や例えを交えて耳で理解できるようにしてください。
    - **音声合成エンジンがアルファベットをたどたどしく読むのを防ぐため、本文中の英単語・アルファベット略語・英語の媒体名・企業名・人名・専門用語は、すべて耳で聴いて自然な日本語カタカナ読みに変換して出力し、アルファベット表記を本文に一切残さないでください。**
    - 変換例: AI → エーアイ、ROI → アールオーアイ、KPI → ケーピーアイ、LLM → エルエルエム、MIT → エムアイティー、Harvard Business Review → ハーバード・ビジネス・レビュー、Works in Progress → ワークス・イン・プログレス、Nature → ネイチャー、P&G → ピーアンドジー、PANAS → パナス、Deep Dive → ディープダイブ。
+   - **年号・数値は `2024年`・`149ページ`・`30%` のように半角アラビア数字で表記し、`二〇二四年`・`一九九八年` のような漢数字表記は使わないでください**（音声合成時に自動で自然な読みへ変換されます）。
 4. **ノイズの完全除去**:
    - URL、目次、参考文献、コードブロック、複雑な表、注釈番号などは完全に除外してください。
    - Markdownの見出し記号（# や ##）、箇条書き記号（* や - や ・）、アスタリスク、波線、絵文字は一切出力しないでください。音声合成エンジンが記号をそのまま読んでしまうのを防ぐため、句読点（「、」「。」）や疑問符・感嘆符のみを用いたプレーンテキストにしてください。
@@ -132,6 +133,7 @@ PDF_REWRITE_PROMPT = """\
    - 1文を短くし、テンポよく心地よい話し言葉にしてください。難解な専門用語が出るときは平易な補足や言い換えを交えてください。
    - **音声合成エンジンがアルファベットをたどたどしく読むのを防ぐため、2行目以降のナレーション本文中の英単語・アルファベット略語・英語の媒体名・企業名・人名・専門用語は、すべて耳で聴いて自然な日本語カタカナ読みに変換して出力し、アルファベット表記を本文に一切残さないでください。**
    - 変換例: AI → エーアイ、ROI → アールオーアイ、KPI → ケーピーアイ、LLM → エルエルエム、MIT → エムアイティー、Harvard Business Review → ハーバード・ビジネス・レビュー、Works in Progress → ワークス・イン・プログレス、Nature → ネイチャー、P&G → ピーアンドジー、PANAS → パナス、Deep Dive → ディープダイブ。
+   - **年号・数値は `2024年`・`149ページ`・`30%` のように半角アラビア数字で表記し、`二〇二四年`・`一九九八年` のような漢数字表記は使わないでください**（音声合成時に自動で自然な読みへ変換されます）。
 6. **元資料への忠実性と落ち着いたトーン（厳守）**:
    - ドキュメントに記載されている内容（問い・手法・主張・根拠・データ・結論）のみを忠実に伝え、資料にない AI 独自の解釈・意見・反論・教訓は一切追記しないでください。
    - 「ここで革新的なことは」「画期的な」「パラダイムシフト」「驚くべきことに」「劇的な」「ゲームチェンジャー」「衝撃的な」などの大げさな誇張・煽り表現は禁止し、資料の論調を尊重した落ち着いた語り口にしてください。
@@ -258,30 +260,89 @@ def int_to_kanji(n: int) -> str:
     return "".join(reversed(groups))
 
 
+_KANJI_DIGIT_TO_INT = {
+    "〇": 0,
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+
+# Idioms / four-character compounds composed of kanji digits that must never be converted
+_KANJI_POSITIONAL_EXCLUSIONS = frozenset({
+    "三三五五",
+    "七五三",
+})
+
+# Positional (non-place-valued) kanji numerals (e.g. 二〇二四年 -> 二千二十四年, 一四九ページ -> 百四十九ページ):
+# - Leading digit must be 一-九 (guards placeholders like 〇〇/〇〇〇 and leading-zero codes like 〇一二〇)
+# - 2-digit sequences match only when the second digit is 〇/零 (guards 二三日, 四五人, 一二を争う, 九九)
+# - 3+ digit sequences match [一-九][〇零一-九]{2,}
+# - Strict boundary guards prevent breaking already place-valued kanji numerals (二千二十四, 第二十八巻, 三十五)
+_TTS_KANJI_POSITIONAL_RE = re.compile(
+    r"(?<![十百千万億兆京〇零一二三四五六七八九])"
+    r"(?P<knum>[一二三四五六七八九](?:[〇零]|[〇零一二三四五六七八九]{2,}))"
+    r"(?![十百千万億兆京〇零一二三四五六七八九])"
+)
+
+_FULLWIDTH_NUM_TRANS = str.maketrans("０１２３４５６７８９，．", "0123456789,.")
+
 # Single-pass tokenizer that preserves URLs, Latin model/version identifiers (GPT-4o, v15, HTTP200, MP3, iOS18),
-# and multi-dot semver strings (1.2.3), while matching comma-formatted numbers, decimals, percentages, and integers.
+# and multi-dot semver strings (1.2.3), while matching ASCII & fullwidth comma-formatted numbers,
+# decimals, percentages, and integers.
 _TTS_NUMBER_TOKEN_RE = re.compile(
     r"(?P<url>https?://\S+)"
     r"|(?P<alnum>[A-Za-z][A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)"
-    r"|(?P<semver>\d+\.\d+\.\d+(?:\.\d+)*)"
-    r"|(?<![A-Za-z0-9.,])(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?P<dec>\d+))?(?P<pct>[%％])?(?![A-Za-z0-9.,])"
+    r"|(?P<semver>[0-9０-９]+[.．][0-9０-９]+[.．][0-9０-９]+(?:[.．][0-9０-９]+)*)"
+    r"|(?<![A-Za-z0-9０-９.,．，])"
+    r"(?P<num>[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+|[0-9０-９]+)"
+    r"(?:[.．](?P<dec>[0-9０-９]+))?"
+    r"(?P<pct>[%％])?"
+    r"(?![A-Za-z0-9０-９])"
+    r"(?![.,．，][0-9０-９])"
 )
 
 
 def normalize_numbers_for_tts(text: str) -> str:
     """
-    Normalize Arabic numerals into natural Japanese kanji readings for VOICEPEAK TTS input.
+    Normalize positional kanji numerals and ASCII/fullwidth Arabic numerals into natural
+    place-valued Japanese kanji readings for VOICEPEAK TTS input.
     Intended for TTS synthesis ONLY — never mutate the stored display script.
     """
     if not text:
         return text
 
+    # Step 1: Convert positional (non-place-valued) kanji numerals first so decimal digits
+    # generated in Step 2 (e.g. 3.1415 -> 三てん一四一五) are never re-parsed as integers.
+    def _replace_kanji(match: re.Match) -> str:
+        token = match.group("knum")
+        if token in _KANJI_POSITIONAL_EXCLUSIONS:
+            return token
+        if token == "三三九" and match.end() < len(text) and text[match.end()] == "度":
+            return token
+        val = 0
+        for ch in token:
+            val = val * 10 + _KANJI_DIGIT_TO_INT[ch]
+        if val >= 10 ** 16:
+            return token
+        return int_to_kanji(val)
+
+    normalized = _TTS_KANJI_POSITIONAL_RE.sub(_replace_kanji, text)
+
+    # Step 2: Convert ASCII and fullwidth Arabic numerals (integers, decimals, percentages)
     def _replace(match: re.Match) -> str:
         if match.group("url") or match.group("alnum") or match.group("semver"):
             return match.group(0)
 
-        raw_num = match.group("num")
-        dec_part = match.group("dec")
+        raw_num = match.group("num").translate(_FULLWIDTH_NUM_TRANS)
+        raw_dec = match.group("dec")
+        dec_part = raw_dec.translate(_FULLWIDTH_NUM_TRANS) if raw_dec is not None else None
         pct = match.group("pct")
         digits = raw_num.replace(",", "")
 
@@ -311,7 +372,7 @@ def normalize_numbers_for_tts(text: str) -> str:
 
         return match.group(0)
 
-    return _TTS_NUMBER_TOKEN_RE.sub(_replace, text)
+    return _TTS_NUMBER_TOKEN_RE.sub(_replace, normalized)
 
 
 # --- Publication Date Extraction, Normalization & Narration Script Integration ---
