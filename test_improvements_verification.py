@@ -5,12 +5,14 @@ Unit & Integration Verification Tests for Readout Improvements:
   2. Publication Date Extraction (Web HTML / JSON-LD / <time> / PDF / Curator) & Script Injection
   3. Transition Chime Static Asset Verification (size, MP3 duration, HTTP 200)
   4. PDF Magic-Byte Pre-Validation Guard (validate_pdf_bytes & process_item_task zero-Gemini-call failure)
+  5. Startup Auto-Recovery for Stuck 'processing' Items (Web / Existing PDF / Missing PDF Guard)
 """
 
 import asyncio
 import sys
+import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from mutagen.mp3 import MP3
 
@@ -268,6 +270,123 @@ def test_pdf_guard_skips_gemini_and_marks_failed():
     print("[PASS] test_pdf_guard_skips_gemini_and_marks_failed")
 
 
+def test_startup_recovery_for_stuck_processing_items():
+    async def _run():
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_pdf_dir = Path(tmpdir) / "pdfs"
+            tmp_pdf_dir.mkdir(parents=True, exist_ok=True)
+            # Create local PDF only for pdf-exists-01
+            (tmp_pdf_dir / "pdf-exists-01.pdf").write_bytes(b"%PDF-1.4\n%%EOF")
+
+            fake_queue = [
+                {
+                    "id": "ready-01",
+                    "url": "https://example.com/ready",
+                    "title": "Already Ready",
+                    "item_type": "web",
+                    "status": "ready",
+                },
+                {
+                    "id": "listened-01",
+                    "url": "https://example.com/listened",
+                    "title": "Already Listened",
+                    "item_type": "web",
+                    "status": "listened",
+                },
+                {
+                    "id": "web-stuck-01",
+                    "url": "https://example.com/stuck-article",
+                    "title": "Stuck Web Article",
+                    "item_type": "web",
+                    "status": "processing",
+                },
+                {
+                    "id": "pdf-exists-01",
+                    "url": "upload:existing_paper.pdf",
+                    "title": "Existing Local PDF",
+                    "item_type": "pdf",
+                    "original_filename": "existing_paper.pdf",
+                    "status": "processing",
+                },
+                {
+                    "id": "pdf-missing-01",
+                    "url": "upload:deleted_paper.pdf",
+                    "title": "Missing Local PDF",
+                    "item_type": "pdf",
+                    "original_filename": "deleted_paper.pdf",
+                    "status": "processing",
+                },
+            ]
+
+            recorded_updates = []
+
+            def fake_update(item_id, **kwargs):
+                recorded_updates.append((item_id, kwargs))
+                return {"id": item_id, **kwargs}
+
+            mock_process = AsyncMock()
+
+            with (
+                patch.object(main.queue_manager, "PDF_DIR", tmp_pdf_dir),
+                patch.object(main.queue_manager, "load_queue", return_value=fake_queue),
+                patch.object(main.queue_manager, "update_item", side_effect=fake_update),
+                patch.object(main, "process_item_task", mock_process),
+            ):
+                result = main.recover_stuck_processing_items(delay_sec=0.0)
+                assert result["requeued"] == ["web-stuck-01", "pdf-exists-01"], f"Unexpected requeued: {result}"
+                assert result["failed"] == ["pdf-missing-01"], f"Unexpected failed: {result}"
+
+                # Wait for scheduled recovery background task to finish
+                if main._recovery_tasks:
+                    await asyncio.gather(*list(main._recovery_tasks))
+
+            called_ids = [call.kwargs.get("item_id") for call in mock_process.await_args_list]
+            assert called_ids == ["web-stuck-01", "pdf-exists-01"], f"Unexpected process_item_task calls: {called_ids}"
+
+            # Missing local PDF must be marked failed with clear error message
+            assert len(recorded_updates) == 1, f"Expected 1 failed update, got {recorded_updates}"
+            upd_id, upd_kwargs = recorded_updates[0]
+            assert upd_id == "pdf-missing-01"
+            assert upd_kwargs.get("status") == "failed"
+            assert "ローカル保存済みPDFファイルが見つからないため" in (upd_kwargs.get("error_message") or "")
+
+            # Also verify direct process_item_task safety guard for missing uploaded PDF
+            direct_updates = []
+            missing_item = {
+                "id": "pdf-missing-02",
+                "url": "upload:gone.pdf",
+                "item_type": "pdf",
+                "title": "Gone PDF",
+                "audio_filename": "pdf-missing-02.mp3",
+            }
+            with (
+                patch.object(main.queue_manager, "PDF_DIR", tmp_pdf_dir),
+                patch.object(main.queue_manager, "get_item", return_value=missing_item),
+                patch.object(main.queue_manager, "update_item", side_effect=lambda i, **kw: direct_updates.append((i, kw))),
+                patch.object(main.requests, "get") as mock_req_get,
+                patch.object(poc_pipeline, "rewrite_pdf_for_audio") as mock_rewrite,
+            ):
+                await main.process_item_task("pdf-missing-02")
+                assert mock_req_get.call_count == 0, "requests.get must not be called for upload: URL"
+                assert mock_rewrite.call_count == 0, "rewrite_pdf_for_audio must not be called when PDF is missing"
+                failed_direct = [kw for _, kw in direct_updates if kw.get("status") == "failed"]
+                assert len(failed_direct) == 1
+                assert "ローカル保存済みPDFファイルが見つからないため" in (failed_direct[0].get("error_message") or "")
+
+            # Verify lifespan triggers recover_stuck_processing_items on startup
+            with (
+                patch.object(main.queue_manager, "ensure_dirs"),
+                patch.object(main.curator_engine, "ensure_dirs"),
+                patch.object(main.queue_manager, "cleanup_listened_audio"),
+                patch.object(main, "recover_stuck_processing_items", return_value={"requeued": [], "failed": []}) as mock_recover,
+            ):
+                async with main.lifespan(main.app):
+                    assert mock_recover.call_count == 1
+
+    asyncio.run(_run())
+    print("[PASS] test_startup_recovery_for_stuck_processing_items")
+
+
 if __name__ == "__main__":
     test_int_to_kanji()
     test_normalize_numbers_for_tts()
@@ -275,4 +394,5 @@ if __name__ == "__main__":
     test_transition_chime_asset()
     test_validate_pdf_bytes()
     test_pdf_guard_skips_gemini_and_marks_failed()
+    test_startup_recovery_for_stuck_processing_items()
     print("\nALL READOUT IMPROVEMENT UNIT TESTS PASSED!")

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from contextlib import asynccontextmanager
 import hashlib
 import html
 import os
@@ -98,7 +99,28 @@ def _post_to_matrix_note(
         raise RuntimeError(f"Matrix Note API returned HTTP {resp.status_code}: {resp.text[:200]}")
     return resp.json()
 
-app = FastAPI(title="Readout", description="Marathon / Running Audio Queue & PWA")
+_recovery_tasks: set[asyncio.Task] = set()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    queue_manager.ensure_dirs()
+    curator_engine.ensure_dirs()
+    try:
+        queue_manager.cleanup_listened_audio(retention_days=7)
+    except Exception as e:
+        print(f"[Startup] Listened audio cleanup warning: {e}", flush=True)
+    try:
+        recover_stuck_processing_items(delay_sec=1.0)
+    except Exception as e:
+        print(f"[Startup/Recovery] Recovery initialization warning: {e}", flush=True)
+    yield
+    for task in list(_recovery_tasks):
+        if not task.done():
+            task.cancel()
+
+
+app = FastAPI(title="Readout", description="Marathon / Running Audio Queue & PWA", lifespan=lifespan)
 
 # CORS for local dev / PWA
 app.add_middleware(
@@ -272,6 +294,11 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
                 poc_pipeline.validate_pdf_bytes(pdf_bytes)
                 orig_name = item.get("original_filename") or item.get("title") or "document.pdf"
             else:
+                if url.startswith("upload:") or not url.startswith(("http://", "https://")):
+                    raise FileNotFoundError(
+                        f"ローカル保存済みPDFファイルが見つからないため処理できませんでした（{pdf_file.name}）。"
+                        "お手数ですがPDFを再度アップロードしてください。"
+                    )
                 headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
                 resp = requests.get(url, headers=headers, timeout=45)
                 resp.raise_for_status()
@@ -366,14 +393,74 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
         )
 
 
-@app.on_event("startup")
-def startup_event():
-    queue_manager.ensure_dirs()
-    curator_engine.ensure_dirs()
-    try:
-        queue_manager.cleanup_listened_audio(retention_days=7)
-    except Exception as e:
-        print(f"[Startup] Listened audio cleanup warning: {e}")
+async def _run_recovered_items(item_ids: list[str], delay_sec: float = 1.0) -> None:
+    """Process recovered 'processing' items sequentially in the background."""
+    if delay_sec > 0:
+        await asyncio.sleep(delay_sec)
+    for item_id in item_ids:
+        try:
+            print(f"[Startup/Recovery] Starting reprocessing for item {item_id}", flush=True)
+            await process_item_task(item_id=item_id)
+        except Exception as e:
+            print(f"[Startup/Recovery] Unexpected error while recovering {item_id}: {e}", flush=True)
+
+
+def recover_stuck_processing_items(delay_sec: float = 1.0) -> dict[str, list[str]]:
+    """
+    Detect items left in status=='processing' on server startup and re-submit them
+    to background processing (process_item_task).
+    Safety guard: if a local-upload PDF item's saved PDF file is missing, transition
+    it to 'failed' with a clear error message instead of leaving it stuck.
+    """
+    items = queue_manager.load_queue()
+    stuck_items = [it for it in items if it.get("status") == "processing" and it.get("id")]
+    requeued_ids: list[str] = []
+    failed_ids: list[str] = []
+
+    if not stuck_items:
+        return {"requeued": requeued_ids, "failed": failed_ids}
+
+    print(
+        f"[Startup/Recovery] Detected {len(stuck_items)} stuck 'processing' item(s): "
+        f"{[it.get('id') for it in stuck_items]}",
+        flush=True,
+    )
+
+    for item in stuck_items:
+        item_id = item["id"]
+        url = (item.get("url") or "").strip()
+        item_type = (item.get("item_type") or "").strip().lower()
+        is_local_pdf = url.startswith("upload:") or (
+            item_type == "pdf" and not url.startswith(("http://", "https://"))
+        )
+        pdf_file = queue_manager.PDF_DIR / f"{item_id}.pdf"
+
+        if is_local_pdf and not pdf_file.exists():
+            err_msg = (
+                f"ローカル保存済みPDFファイルが見つからないため自動リカバリーできませんでした（{pdf_file.name}）。"
+                "お手数ですがPDFを再度アップロードしてください。"
+            )
+            queue_manager.update_item(item_id, status="failed", error_message=err_msg)
+            print(
+                f"[Startup/Recovery] Marked item {item_id} as failed (missing local PDF: {pdf_file})",
+                flush=True,
+            )
+            failed_ids.append(item_id)
+            continue
+
+        requeued_ids.append(item_id)
+        print(
+            f"[Startup/Recovery] Queued auto-recovery for item {item_id} "
+            f"(type={item_type or 'unknown'}, title={item.get('title')!r})",
+            flush=True,
+        )
+
+    if requeued_ids:
+        task = asyncio.create_task(_run_recovered_items(requeued_ids, delay_sec=delay_sec))
+        _recovery_tasks.add(task)
+        task.add_done_callback(_recovery_tasks.discard)
+
+    return {"requeued": requeued_ids, "failed": failed_ids}
 
 
 
