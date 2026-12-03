@@ -10,7 +10,7 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
 
 1. **Gemini 3.8 Flash ネイティブ PDF 解析 ＆ 音声化 (`poc_pipeline.py`, `main.py`)**:
    - **ドラッグ＆ドロップ ＆ スマホファイル選択**: PWA画面の専用エリアへPDFファイルをドロップ、またはタップして端末内のPDFを選択するだけでワンステップ登録。
-   - **PDF 直接URL対応**: `.pdf` で終わるURLや `application/pdf` のURLも `/api/queue` 経由で自動判別・直接ダウンロードしてパイプラインへ投入。
+   - **PDF 直接URL対応 ＆ マジックバイト事前検証ガード (`validate_pdf_bytes`)**: `.pdf` で終わるURLや `application/pdf` のURLも `/api/queue` 経由で自動判別・直接ダウンロードしてパイプラインへ投入。ダウンロード直後および PDF 解析開始時に `%PDF-` マジックバイトを検証し、サイト側がボット対策・ログイン画面等の HTML や空データ・非 PDF レスポンスを返した場合は Gemini API を 1 回も呼ばずに即失敗とし、PDF アップロード機能からの登録を案内する分かりやすい日本語エラーを返却。
    - **Gemini 3.8 Flash マルチモーダルネイティブ解析（`thinking_budget=512` 上限付き）**: `google-genai` SDK の `types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")` を採用（`gemini-3.5-flash` / `3.5-flash-lite` 自動フォールバック対応）。外部OCRや重厚なPDF解析ライブラリ不要で、英語論文や複雑な2段組・数式・図表の文脈を直接高精度に理解しつつ思考トークン上限を制御。
    - **学術・技術資料用リライトプロンプト**:
      - 脚注（Footnotes）、ヘッダー、フッター、ページ番号、図表注釈、参考文献リスト（References / Bibliography）を【完全に無視・除外】。

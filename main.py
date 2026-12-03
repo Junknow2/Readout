@@ -269,12 +269,15 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
             pdf_file = queue_manager.PDF_DIR / f"{item_id}.pdf"
             if pdf_file.exists():
                 pdf_bytes = pdf_file.read_bytes()
+                poc_pipeline.validate_pdf_bytes(pdf_bytes)
                 orig_name = item.get("original_filename") or item.get("title") or "document.pdf"
             else:
                 headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
                 resp = requests.get(url, headers=headers, timeout=45)
                 resp.raise_for_status()
                 pdf_bytes = resp.content
+                content_type = resp.headers.get("content-type", "")
+                poc_pipeline.validate_pdf_bytes(pdf_bytes, content_type=content_type)
                 orig_name = url.split("/")[-1].split("?")[0] or "document.pdf"
 
             rewritten = poc_pipeline.rewrite_pdf_for_audio(

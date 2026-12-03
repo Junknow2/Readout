@@ -4,16 +4,20 @@ Unit & Integration Verification Tests for Readout Improvements:
   1. VOICEPEAK TTS Number-to-Kanji Normalization (TTS-only, display script preserved)
   2. Publication Date Extraction (Web HTML / JSON-LD / <time> / PDF / Curator) & Script Injection
   3. Transition Chime Static Asset Verification (size, MP3 duration, HTTP 200)
+  4. PDF Magic-Byte Pre-Validation Guard (validate_pdf_bytes & process_item_task zero-Gemini-call failure)
 """
 
+import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from mutagen.mp3 import MP3
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
+import main
 import poc_pipeline
 
 
@@ -176,9 +180,99 @@ def test_transition_chime_asset():
     print(f"[PASS] test_transition_chime_asset ({size} bytes, {dur:.2f}s)")
 
 
+def test_validate_pdf_bytes():
+    # 1. Valid PDF bytes (standard, leading whitespace, UTF-8 BOM)
+    poc_pipeline.validate_pdf_bytes(b"%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF", content_type="application/pdf")
+    poc_pipeline.validate_pdf_bytes(b"  \r\n%PDF-1.7\n%%EOF")
+    poc_pipeline.validate_pdf_bytes(b"\xef\xbb\xbf%PDF-1.5\n%%EOF")
+
+    # 2. Empty bytes -> ValueError
+    try:
+        poc_pipeline.validate_pdf_bytes(b"")
+        assert False, "Expected ValueError for empty bytes"
+    except ValueError as e:
+        assert "PDFデータが空のため処理できませんでした" in str(e)
+        assert "PDFアップロード機能" in str(e)
+
+    # 3. HTML response (anti-bot / login page with HTTP 200 & text/html)
+    html_cases = [
+        (b"<!DOCTYPE html><html><body>Just a moment...</body></html>", "text/html; charset=utf-8"),
+        (b"  <html><head><title>Login</title></head></html>", ""),
+        (b"Access denied page without tags", "text/html"),
+    ]
+    for payload, ct in html_cases:
+        try:
+            poc_pipeline.validate_pdf_bytes(payload, content_type=ct)
+            assert False, f"Expected ValueError for HTML payload ({ct!r})"
+        except ValueError as e:
+            assert "サイト側がPDFではなくHTML（ボット対策・ログイン画面等）を返したため" in str(e)
+            assert "PDFアップロード機能" in str(e)
+
+    # 4. Non-PDF binary / arbitrary text -> ValueError
+    non_pdf_cases = [
+        (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "image/png"),
+        (b'{"error": "unauthorized"}', "application/json"),
+        (b"Just some plain text", "text/plain"),
+    ]
+    for payload, ct in non_pdf_cases:
+        try:
+            poc_pipeline.validate_pdf_bytes(payload, content_type=ct)
+            assert False, f"Expected ValueError for non-PDF payload ({ct!r})"
+        except ValueError as e:
+            assert "有効なPDFデータを取得できませんでした（PDF形式以外のレスポンス）" in str(e)
+            assert "PDFアップロード機能" in str(e)
+
+    print("[PASS] test_validate_pdf_bytes")
+
+
+def test_pdf_guard_skips_gemini_and_marks_failed():
+    # A. Direct rewrite_pdf_for_audio call must fail before instantiating Gemini client
+    with patch.object(poc_pipeline.genai, "Client") as mock_client:
+        try:
+            poc_pipeline.rewrite_pdf_for_audio(b"<!DOCTYPE html><html>Bot check</html>", filename="paper.pdf")
+            assert False, "Expected ValueError from rewrite_pdf_for_audio on HTML bytes"
+        except ValueError as e:
+            assert "HTML（ボット対策・ログイン画面等）" in str(e)
+        assert mock_client.call_count == 0, f"Gemini Client should not be called, got {mock_client.call_count}"
+
+    # B. process_item_task with URL returning HTTP 200 text/html must fail without calling rewrite_pdf_for_audio
+    fake_item = {
+        "id": "test-bot-pdf-001",
+        "url": "https://link.springer.com/content/pdf/10.1007/s00000-000-00000-0.pdf",
+        "item_type": "pdf",
+        "title": "s00000-000-00000-0",
+        "audio_filename": "test-bot-pdf-001.mp3",
+    }
+    fake_resp = MagicMock()
+    fake_resp.content = b"<!DOCTYPE html><html><head><title>Verify</title></head><body>Bot check</body></html>"
+    fake_resp.headers = {"content-type": "text/html; charset=utf-8"}
+    fake_resp.raise_for_status = MagicMock()
+
+    recorded_updates = []
+
+    def fake_update(item_id, **kwargs):
+        recorded_updates.append((item_id, kwargs))
+
+    with (
+        patch.object(main.queue_manager, "get_item", return_value=fake_item),
+        patch.object(main.queue_manager, "update_item", side_effect=fake_update),
+        patch.object(main.requests, "get", return_value=fake_resp),
+        patch.object(poc_pipeline, "rewrite_pdf_for_audio") as mock_rewrite,
+    ):
+        asyncio.run(main.process_item_task("test-bot-pdf-001"))
+
+    assert mock_rewrite.call_count == 0, f"rewrite_pdf_for_audio must not be called, got {mock_rewrite.call_count}"
+    failed_updates = [u for _, u in recorded_updates if u.get("status") == "failed"]
+    assert len(failed_updates) == 1, f"Expected exactly 1 failed status update, got {recorded_updates}"
+    assert "サイト側がPDFではなくHTML（ボット対策・ログイン画面等）を返したため" in (failed_updates[0].get("error_message") or "")
+    print("[PASS] test_pdf_guard_skips_gemini_and_marks_failed")
+
+
 if __name__ == "__main__":
     test_int_to_kanji()
     test_normalize_numbers_for_tts()
     test_published_date_extraction_and_injection()
     test_transition_chime_asset()
+    test_validate_pdf_bytes()
+    test_pdf_guard_skips_gemini_and_marks_failed()
     print("\nALL READOUT IMPROVEMENT UNIT TESTS PASSED!")

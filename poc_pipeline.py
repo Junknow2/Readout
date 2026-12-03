@@ -1056,6 +1056,33 @@ def rewrite_for_audio(
     raise RuntimeError(f"All text rewrite models (OpenAI + Gemini fallback) failed. Last error: {last_error}")
 
 
+def validate_pdf_bytes(pdf_bytes: bytes, content_type: str = "") -> None:
+    """
+    Validate that downloaded/uploaded bytes are actually a PDF document before sending to Gemini.
+    Raises ValueError with an actionable Japanese message if empty, HTML (e.g. anti-bot/login page),
+    or any non-PDF binary/text response.
+    """
+    if not pdf_bytes:
+        raise ValueError(
+            "PDFデータが空のため処理できませんでした。"
+            "ブラウザでPDFを端末に保存し、ReadoutのPDFアップロード機能から登録してください。"
+        )
+
+    head_stripped = pdf_bytes.lstrip()[:1024]
+    if b"%PDF-" not in head_stripped:
+        ct_lower = (content_type or "").lower()
+        head_lower = head_stripped.lower()
+        if "html" in ct_lower or b"<html" in head_lower or b"<!doctype html" in head_lower:
+            raise ValueError(
+                "サイト側がPDFではなくHTML（ボット対策・ログイン画面等）を返したため、URLから直接取得できませんでした。"
+                "ブラウザでPDFを端末に保存し、ReadoutのPDFアップロード機能から登録してください。"
+            )
+        raise ValueError(
+            "有効なPDFデータを取得できませんでした（PDF形式以外のレスポンス）。"
+            "ブラウザでPDFを端末に保存し、ReadoutのPDFアップロード機能から登録してください。"
+        )
+
+
 def rewrite_pdf_for_audio(
     pdf_bytes: bytes,
     filename: str = "",
@@ -1067,6 +1094,8 @@ def rewrite_pdf_for_audio(
     Uses bounded `ThinkingConfig(thinking_budget=512)` and logs token usage to SQLite.
     Returns dict containing 'title', 'script_text', 'published_at', and 'model'.
     """
+    validate_pdf_bytes(pdf_bytes)
+
     api_key = GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not set. Check .env file.")
