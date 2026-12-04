@@ -66,6 +66,7 @@ DEFAULT_VOICE = "Japanese Female 2"  # VOICEPEAK narrator
 DEFAULT_TTS_ENGINE = "voicepeak"    # "voicepeak" or "edge_tts"
 FALLBACK_EDGE_VOICE = "ja-JP-NanamiNeural"  # Fallback voice when using Edge-TTS
 DEFAULT_TEST_URL = "https://github.blog/news-insights/product-news/github-copilot-enterprise-is-now-generally-available/"
+MAX_REWRITE_CONTENT_CHARS = 80000
 
 PODCAST_REWRITE_PROMPT = """\
 あなたは歩行中や移動中に耳で聴いてインプットするための「音声ナレーション原稿」の専属プロライターです。
@@ -1000,8 +1001,12 @@ def rewrite_for_audio(
     Primary model: `gpt-6-luna` (`reasoning_effort="low"`, `max_completion_tokens=8192`, NO `temperature`).
     Fallback: Gemini (`gemini-3.5-flash-lite` / `gemini-3.5-flash`) with `thinking_budget=0`.
     """
-    # Truncate content if excessively long (over 25000 chars)
-    clipped_content = content[:25000] if len(content) > 25000 else content
+    # Truncate content only if excessively long (over MAX_REWRITE_CONTENT_CHARS = 80,000 chars)
+    clipped_content = (
+        content[:MAX_REWRITE_CONTENT_CHARS]
+        if len(content) > MAX_REWRITE_CONTENT_CHARS
+        else content
+    )
 
     clean_site_name = site_name.strip() if site_name else "Web記事"
     prompt = PODCAST_REWRITE_PROMPT.format(site_name=clean_site_name, title=title, content=clipped_content)

@@ -1561,6 +1561,54 @@ def test_round_robin_source_interleaving():
     print("  PASS")
 
 
+def test_script_body_max_chars_80000():
+    print("[Test 16] Curator script body limit raised to 80,000 chars (SCRIPT_BODY_MAX_CHARS)...")
+    assert curator_engine.SCRIPT_BODY_MAX_CHARS == 80000
+
+    # 1. Long-form essay (50,000 chars) must be preserved completely without truncation
+    mid_marker = "[[MID_50K_MARKER]]"
+    end_marker = "[[END_50K_MARKER]]"
+    body_50k = ("X" * 25000) + mid_marker + ("Y" * (25000 - len(mid_marker) - len(end_marker))) + end_marker
+    assert len(body_50k) == 50000
+    cand_50k = {
+        "title": "Long-form Essay 50k",
+        "source_name": "Works in Progress",
+        "author": "Test Author",
+        "published_at": "2026-12-03",
+        "access_type": "free_full_text",
+        "content": body_50k,
+    }
+    prompt_50k = curator_engine.build_part_script_prompt("wildcard", cand_50k)
+    assert mid_marker in prompt_50k, "Mid marker was unexpectedly truncated at 50k chars"
+    assert end_marker in prompt_50k, "End marker was unexpectedly truncated at 50k chars"
+
+    # 2. Exact boundary (80,000 chars) must be preserved completely
+    exact_marker = "[[EXACT_80K_END]]"
+    body_80k = ("Z" * (80000 - len(exact_marker))) + exact_marker
+    assert len(body_80k) == 80000
+    prompt_80k = curator_engine.build_part_script_prompt(
+        "core", {**cand_50k, "content": body_80k}
+    )
+    assert exact_marker in prompt_80k, "Exact 80,000-char boundary was truncated"
+
+    # 3. Over-limit content (95,000 chars) must be clipped cleanly at 80,000 chars
+    keep_marker = "[[KEEP_BEFORE_80K]]"
+    drop_marker = "[[DROP_AFTER_80K]]"
+    body_95k = (
+        ("A" * (80000 - len(keep_marker)))
+        + keep_marker
+        + ("B" * (15000 - len(drop_marker)))
+        + drop_marker
+    )
+    assert len(body_95k) == 95000
+    prompt_95k = curator_engine.build_part_script_prompt(
+        "discovery", {**cand_50k, "content": body_95k}
+    )
+    assert keep_marker in prompt_95k, "Content within 80,000 chars should be kept"
+    assert drop_marker not in prompt_95k, "Content beyond 80,000 chars should be clipped"
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_seven_axis_weighted_score()
     test_slot_based_selection()
@@ -1576,4 +1624,5 @@ if __name__ == "__main__":
     test_30_day_skip_list()
     test_eval_excerpt_2200_and_verify_cap_60()
     test_round_robin_source_interleaving()
+    test_script_body_max_chars_80000()
     print("\n=== ALL CURATOR VERIFICATION TESTS PASSED ===")

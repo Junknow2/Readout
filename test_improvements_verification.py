@@ -387,6 +387,40 @@ def test_startup_recovery_for_stuck_processing_items():
     print("[PASS] test_startup_recovery_for_stuck_processing_items")
 
 
+def test_rewrite_content_max_chars_80000():
+    assert poc_pipeline.MAX_REWRITE_CONTENT_CHARS == 80000
+
+    captured_prompts = []
+
+    def fake_openai_chat(prompt, **kwargs):
+        captured_prompts.append(prompt)
+        return "テスト媒体、『テスト記事』。本文の要約です。"
+
+    # 1. 50,000-char long article must pass through completely (not clipped at old 25,000 limit)
+    end_50k = "[[END_OF_50K_ARTICLE]]"
+    content_50k = ("W" * (50000 - len(end_50k))) + end_50k
+    with patch.object(poc_pipeline, "call_openai_chat", side_effect=fake_openai_chat):
+        poc_pipeline.rewrite_for_audio("Long Article", content_50k, site_name="TestSite")
+    assert len(captured_prompts) == 1
+    assert end_50k in captured_prompts[0], "50,000-char article was unexpectedly truncated in rewrite_for_audio"
+
+    # 2. 95,000-char article must be clipped cleanly at 80,000 chars
+    keep_80k = "[[KEEP_AT_80K]]"
+    drop_95k = "[[DROP_AT_95K]]"
+    content_95k = (
+        ("K" * (80000 - len(keep_80k)))
+        + keep_80k
+        + ("D" * (15000 - len(drop_95k)))
+        + drop_95k
+    )
+    with patch.object(poc_pipeline, "call_openai_chat", side_effect=fake_openai_chat):
+        poc_pipeline.rewrite_for_audio("Huge Article", content_95k, site_name="TestSite")
+    assert len(captured_prompts) == 2
+    assert keep_80k in captured_prompts[1], "Content within 80,000 chars should be preserved"
+    assert drop_95k not in captured_prompts[1], "Content beyond 80,000 chars should be clipped"
+    print("[PASS] test_rewrite_content_max_chars_80000")
+
+
 if __name__ == "__main__":
     test_int_to_kanji()
     test_normalize_numbers_for_tts()
@@ -395,4 +429,5 @@ if __name__ == "__main__":
     test_validate_pdf_bytes()
     test_pdf_guard_skips_gemini_and_marks_failed()
     test_startup_recovery_for_stuck_processing_items()
+    test_rewrite_content_max_chars_80000()
     print("\nALL READOUT IMPROVEMENT UNIT TESTS PASSED!")

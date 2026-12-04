@@ -504,6 +504,7 @@ def _call_llm_text(
 EVAL_EXCERPT_HEAD_CHARS = 1300
 EVAL_EXCERPT_TAIL_CHARS = 900
 EVAL_EXCERPT_MAX_CHARS = EVAL_EXCERPT_HEAD_CHARS + EVAL_EXCERPT_TAIL_CHARS
+SCRIPT_BODY_MAX_CHARS = 80000
 
 
 def build_eval_excerpt(
@@ -966,7 +967,7 @@ def build_part_script_prompt(
     Build source-faithful, calm Japanese audio narration rewrite prompt.
     Strictly prohibits AI-invented commentary, counterarguments, lessons, or exaggerated hype language.
     """
-    body_excerpt = (candidate.get("content") or "")[:16000]
+    body_excerpt = (candidate.get("content") or "")[:SCRIPT_BODY_MAX_CHARS]
     access_note = (
         "※これは公開アブストラクト（研究概要）に基づく記事です。アブストラクトに記載のない数値・詳細・背景知識やAI独自の解説は一切推測・追記せず、『公開概要の範囲では』と明示したうえで、記載されている内容のみを簡潔に伝えてください。"
         if candidate.get("access_type") == "open_abstract"
