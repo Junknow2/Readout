@@ -544,6 +544,8 @@ body {
   line-height: 1.35;
   color: var(--text-main);
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .card-meta {
@@ -561,6 +563,7 @@ body {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--text-main);
+  white-space: nowrap;
 }
 
 .badge-offline {
@@ -570,6 +573,7 @@ body {
   padding: 2px 6px;
   border-radius: 4px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .badge-status {
@@ -577,6 +581,7 @@ body {
   border-radius: 4px;
   font-weight: 800;
   font-size: 0.7rem;
+  white-space: nowrap;
 }
 
 .badge-status.processing {
@@ -615,6 +620,7 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
 }
 
 .btn-card-action:hover {
@@ -1684,13 +1690,16 @@ body {
   gap: 8px;
   flex-wrap: wrap;
   font-size: 0.74rem;
+  min-width: 0;
 }
 
 .card-source-link {
+  display: inline-block;
   color: var(--secondary-color);
   text-decoration: none;
   font-weight: 700;
   max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1771,4 +1780,41 @@ body {
 .btn-curator-matrix:disabled {
   opacity: 0.7;
   cursor: not-allowed;
+}
+
+/* ==========================================================================
+   Mobile Responsive Overrides (<= 640px)
+   ========================================================================== */
+@media (max-width: 640px) {
+  .queue-card .card-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .queue-card .card-title {
+    width: 100%;
+    flex: none;
+  }
+
+  .queue-card .card-meta {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .queue-card .card-meta:empty {
+    display: none;
+  }
+
+  .queue-card .card-actions {
+    gap: 6px;
+    justify-content: flex-end;
+  }
+
+  .queue-card .btn-card-action {
+    padding: 6px 10px;
+    font-size: 0.76rem;
+  }
 }
