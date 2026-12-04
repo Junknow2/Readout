@@ -294,6 +294,89 @@ _TTS_KANJI_POSITIONAL_RE = re.compile(
 
 _FULLWIDTH_NUM_TRANS = str.maketrans("０１２３４５６７８９，．", "0123456789,.")
 
+# --- Step 0: TTS-only "十分 (じゅうぶん / じゅっぷん)" & "1/10 (じゅうぶんの〜)" disambiguation ---
+# Runs BEFORE positional kanji & Arabic numeral conversion so Arabic "10分" is never misread as "じゅうぶん".
+
+_TTS_JUBUN_PROTECT_RE = re.compile(
+    r"(https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"
+    r"|[A-Za-z][A-Za-z0-9._-]*\d[A-Za-z0-9._-]*"
+    r"|[0-9０-９]+[.．][0-9０-９]+[.．][0-9０-９]+(?:[.．][0-9０-９]+)*)"
+)
+
+_TTS_JUBUN_COMPOUND_RE = re.compile(
+    r"(?P<fujubun>不十分)"
+    r"|(?<![一二三四五六七八九〇零十百千万億兆時0-9０-９])"
+    r"(?P<junibun>十二分)"
+    r"(?!(?:間|前|後|ほど|程度|ぐらい|くらい|以内|弱|強))"
+)
+
+_TTS_JUBUN_FRACTION_NO_RE = re.compile(
+    r"(?<![0-9０-９一二三四五六七八九〇零十百千万億兆])"
+    r"(?:10|１０|十)分の"
+    r"(?:(?P<digit>[1-9１-９])(?![0-9０-９.．%％]))?"
+)
+
+_TTS_JUBUN_SLASH_FRACTION_RE = re.compile(
+    r"(?<![/／0-9０-９A-Za-zＡ-Ｚａ-ｚ])"
+    r"(?P<num>[1-9１-９])[/／](?:10|１０)"
+    r"(?![/／0-9０-９A-Za-zＡ-Ｚａ-ｚ日(（])"
+)
+
+_TTS_JUBUN_ENOUGH_RE = re.compile(
+    r"(?<![一二三四五六七八九〇零時0-9０-９])"
+    r"十分"
+    r"(?!(?:間|前|後|ほど|程度|ぐらい|くらい|以内|弱|強))"
+)
+
+
+def _normalize_jubun_segment(seg: str) -> str:
+    """Normalize 十分 / 10分の〜 / x/10 readings on a non-URL, non-alnum text segment."""
+    if not seg:
+        return seg
+
+    # 1. Explicit compounds first (不十分 -> ふじゅうぶん, 十二分 -> じゅうにぶん)
+    def _rep_compound(m: re.Match) -> str:
+        if m.group("fujubun"):
+            return "ふじゅうぶん"
+        return "じゅうにぶん"
+
+    seg = _TTS_JUBUN_COMPOUND_RE.sub(_rep_compound, seg)
+
+    # 2. Fractions: 10分の〜 / １０分の〜 / 十分の〜 -> じゅうぶんの(一〜九)
+    def _rep_fraction_no(m: re.Match) -> str:
+        d = m.group("digit")
+        if d:
+            idx = int(d.translate(_FULLWIDTH_NUM_TRANS))
+            return f"じゅうぶんの{_KANJI_DIGITS[idx]}"
+        return "じゅうぶんの"
+
+    seg = _TTS_JUBUN_FRACTION_NO_RE.sub(_rep_fraction_no, seg)
+
+    # 3. Slash fractions: 1/10..9/10 (incl. fullwidth) -> じゅうぶんの一..九 (dates/URLs guarded)
+    def _rep_slash_fraction(m: re.Match) -> str:
+        idx = int(m.group("num").translate(_FULLWIDTH_NUM_TRANS))
+        return f"じゅうぶんの{_KANJI_DIGITS[idx]}"
+
+    seg = _TTS_JUBUN_SLASH_FRACTION_RE.sub(_rep_slash_fraction, seg)
+
+    # 4. Remaining kanji 十分 meaning "enough" -> じゅうぶん (time expressions guarded)
+    seg = _TTS_JUBUN_ENOUGH_RE.sub("じゅうぶん", seg)
+    return seg
+
+
+def normalize_jubun_for_tts(text: str) -> str:
+    """
+    TTS-only disambiguation for 「十分 (じゅうぶん vs じゅっぷん)」 and tenths fractions
+    (「10分の1 / 十分の一 / 1/10」 -> 「じゅうぶんの一」), preserving URLs, alnum codes,
+    semver strings, dates, and time expressions.
+    """
+    if not text:
+        return text
+    parts = _TTS_JUBUN_PROTECT_RE.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _normalize_jubun_segment(parts[i])
+    return "".join(parts)
+
 # Single-pass tokenizer that preserves URLs, Latin model/version identifiers (GPT-4o, v15, HTTP200, MP3, iOS18),
 # and multi-dot semver strings (1.2.3), while matching ASCII & fullwidth comma-formatted numbers,
 # decimals, percentages, and integers.
@@ -312,12 +395,16 @@ _TTS_NUMBER_TOKEN_RE = re.compile(
 
 def normalize_numbers_for_tts(text: str) -> str:
     """
-    Normalize positional kanji numerals and ASCII/fullwidth Arabic numerals into natural
-    place-valued Japanese kanji readings for VOICEPEAK TTS input.
+    Normalize 「十分」/tenths-fraction readings, positional kanji numerals, and ASCII/fullwidth
+    Arabic numerals into natural Japanese readings for VOICEPEAK TTS input.
     Intended for TTS synthesis ONLY — never mutate the stored display script.
     """
     if not text:
         return text
+
+    # Step 0: Disambiguate 「十分 (enough)」 & tenths fractions (10分の〜 / 十分の〜 / x/10)
+    # before numeral conversion so Arabic 「10分」 etc. are never misconverted to 「じゅうぶん」.
+    pre_normalized = normalize_jubun_for_tts(text)
 
     # Step 1: Convert positional (non-place-valued) kanji numerals first so decimal digits
     # generated in Step 2 (e.g. 3.1415 -> 三てん一四一五) are never re-parsed as integers.
@@ -325,7 +412,7 @@ def normalize_numbers_for_tts(text: str) -> str:
         token = match.group("knum")
         if token in _KANJI_POSITIONAL_EXCLUSIONS:
             return token
-        if token == "三三九" and match.end() < len(text) and text[match.end()] == "度":
+        if token == "三三九" and match.end() < len(pre_normalized) and pre_normalized[match.end()] == "度":
             return token
         val = 0
         for ch in token:
@@ -334,7 +421,7 @@ def normalize_numbers_for_tts(text: str) -> str:
             return token
         return int_to_kanji(val)
 
-    normalized = _TTS_KANJI_POSITIONAL_RE.sub(_replace_kanji, text)
+    normalized = _TTS_KANJI_POSITIONAL_RE.sub(_replace_kanji, pre_normalized)
 
     # Step 2: Convert ASCII and fullwidth Arabic numerals (integers, decimals, percentages)
     def _replace(match: re.Match) -> str:

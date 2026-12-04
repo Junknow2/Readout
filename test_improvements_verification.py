@@ -118,6 +118,94 @@ def test_normalize_numbers_for_tts():
     print("[PASS] test_normalize_numbers_for_tts")
 
 
+def test_normalize_jubun_and_tenths_fraction_for_tts():
+    # 1. Meaning of "十分 (enough)" & compounds
+    enough_cases = [
+        ("十分な", "じゅうぶんな"),
+        ("十分に", "じゅうぶんに"),
+        ("十分だ", "じゅうぶんだ"),
+        ("十分である", "じゅうぶんである"),
+        ("不十分", "ふじゅうぶん"),
+        ("不十分な結果", "ふじゅうぶんな結果"),
+        ("必要十分", "必要じゅうぶん"),
+        ("十二分", "じゅうにぶん"),
+        ("十二分に活用する", "じゅうにぶんに活用する"),
+    ]
+    for src, expected in enough_cases:
+        actual = poc_pipeline.normalize_numbers_for_tts(src)
+        assert actual == expected, f"[enough] normalize_numbers_for_tts({src!r}): expected {expected!r}, got {actual!r}"
+
+    # 2. Tenths fractions (10分の〜 / 十分の〜 / x/10, including fullwidth)
+    fraction_cases = [
+        ("10分の1", "じゅうぶんの一"),
+        ("10分の3", "じゅうぶんの三"),
+        ("１０分の１", "じゅうぶんの一"),
+        ("十分の一", "じゅうぶんの一"),
+        ("十分の九", "じゅうぶんの九"),
+        ("1/10", "じゅうぶんの一"),
+        ("3/10", "じゅうぶんの三"),
+        ("9/10", "じゅうぶんの九"),
+        ("１／１０", "じゅうぶんの一"),
+        ("３／１０", "じゅうぶんの三"),
+        ("コストを1/10に削減した。", "コストをじゅうぶんの一に削減した。"),
+    ]
+    for src, expected in fraction_cases:
+        actual = poc_pipeline.normalize_numbers_for_tts(src)
+        assert actual == expected, f"[fraction] normalize_numbers_for_tts({src!r}): expected {expected!r}, got {actual!r}"
+
+    # 3. Time expression guards (must NEVER become じゅうぶん)
+    time_cases = [
+        ("10分", "十分"),
+        ("10分間", "十分間"),
+        ("10分前", "十分前"),
+        ("二十分", "二十分"),
+        ("三十分", "三十分"),
+        ("3時十分", "3時十分"),
+        ("十分間", "十分間"),
+        ("十分前", "十分前"),
+        ("十分後", "十分後"),
+        ("十分ほど", "十分ほど"),
+        ("十分程度", "十分程度"),
+        ("十分ぐらい", "十分ぐらい"),
+        ("十分くらい", "十分くらい"),
+        ("十分以内", "十分以内"),
+        ("十分弱", "十分弱"),
+        ("十分強", "十分強"),
+    ]
+    for src, expected in time_cases:
+        actual = poc_pipeline.normalize_numbers_for_tts(src)
+        assert actual == expected, f"[time] normalize_numbers_for_tts({src!r}): expected {expected!r}, got {actual!r}"
+        assert "じゅうぶん" not in actual, f"[time] unexpectedly converted to じゅうぶん: {src!r} -> {actual!r}"
+
+    # 4. Date & URL guards (must NEVER become じゅうぶん)
+    date_url_cases = [
+        ("2026/1/10", "二千二十六/1/十"),
+        ("1/10(土)", "1/十(土)"),
+        ("1/10（土）", "1/十（土）"),
+        ("1/10日", "1/十日"),
+        ("https://example.com/1/10", "https://example.com/1/10"),
+        ("詳細は https://example.com/1/10 を参照", "詳細は https://example.com/1/10 を参照"),
+        ("v1/10", "v1/十"),
+    ]
+    for src, expected in date_url_cases:
+        actual = poc_pipeline.normalize_numbers_for_tts(src)
+        assert actual == expected, f"[date/url] normalize_numbers_for_tts({src!r}): expected {expected!r}, got {actual!r}"
+        assert "じゅうぶん" not in actual, f"[date/url] unexpectedly converted to じゅうぶん: {src!r} -> {actual!r}"
+
+    # 5. Combined sentence & display-script immutability check
+    display_text = (
+        "十分な準備をして10分間走った。コストは1/10になり、10分の3が改善された。"
+        "不十分な点も十二分に補い、2026/1/10と https://example.com/1/10 を確認した。"
+    )
+    tts_text = poc_pipeline.normalize_numbers_for_tts(display_text)
+    assert "十分な準備" in display_text and "1/10" in display_text and "10分の3" in display_text
+    assert tts_text == (
+        "じゅうぶんな準備をして十分間走った。コストはじゅうぶんの一になり、じゅうぶんの三が改善された。"
+        "ふじゅうぶんな点もじゅうにぶんに補い、二千二十六/1/十と https://example.com/1/10 を確認した。"
+    ), f"Unexpected combined output: {tts_text!r}"
+    print("[PASS] test_normalize_jubun_and_tenths_fraction_for_tts")
+
+
 def test_published_date_extraction_and_injection():
     # 1. HTML <meta property="article:published_time">
     html_meta = '<html><head><meta property="article:published_time" content="2026-11-29T08:00:00+09:00"></head><body>Hi</body></html>'
@@ -424,6 +512,7 @@ def test_rewrite_content_max_chars_80000():
 if __name__ == "__main__":
     test_int_to_kanji()
     test_normalize_numbers_for_tts()
+    test_normalize_jubun_and_tenths_fraction_for_tts()
     test_published_date_extraction_and_injection()
     test_transition_chime_asset()
     test_validate_pdf_bytes()
