@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readout-v12';
+const CACHE_NAME = 'readout-v13';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -129,7 +129,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Static assets and HTML: Cache First, fallback to Network
+  // 3. HTML navigation ('/'): Network First, fallback to Cache so asset version bumps apply immediately
+  if (event.request.mode === 'navigate' || url.pathname === '/') {
+    event.respondWith(
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse.ok) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(event.request).then((res) => res || caches.match('/')))
+    );
+    return;
+  }
+
+  // 4. Static assets: Cache First, fallback to Network
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {

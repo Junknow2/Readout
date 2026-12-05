@@ -509,6 +509,51 @@ def test_rewrite_content_max_chars_80000():
     print("[PASS] test_rewrite_content_max_chars_80000")
 
 
+def test_concurrent_mark_listened_and_offline_queue_assets():
+    from concurrent.futures import ThreadPoolExecutor
+
+    # 1. Verify concurrent mark_listened() calls across threads never lose updates
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        tmp_queue_file = tmp_path / "queue.json"
+        tmp_pdf_dir = tmp_path / "pdfs"
+        tmp_out_dir = tmp_path / "output"
+        with (
+            patch.object(main.queue_manager, "DATA_DIR", tmp_path),
+            patch.object(main.queue_manager, "QUEUE_FILE", tmp_queue_file),
+            patch.object(main.queue_manager, "PDF_DIR", tmp_pdf_dir),
+            patch.object(main.queue_manager, "OUTPUT_DIR", tmp_out_dir),
+        ):
+            ids = []
+            for i in range(12):
+                item = main.queue_manager.add_item(url=f"https://example.com/a-{i}", title=f"Article {i}")
+                main.queue_manager.update_item(item["id"], status="ready")
+                ids.append(item["id"])
+
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                results = list(ex.map(main.queue_manager.mark_listened, ids))
+            assert all(results), f"Expected all mark_listened calls to succeed, got {results}"
+            active = main.queue_manager.get_active_queue()
+            listened = main.queue_manager.get_listened_queue()
+            assert len(active) == 0, f"Expected 0 unread items after concurrent mark_listened, got {len(active)}"
+            assert len(listened) == 12, f"Expected 12 listened items, got {len(listened)}"
+
+    # 2. Verify PWA v13 cache bump & persistent pending-listened queue markers
+    app_js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    sw_js = (BASE_DIR / "static" / "sw.js").read_text(encoding="utf-8")
+    index_html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
+
+    assert "readout_pending_listened_ids" in app_js
+    assert "flushPendingListened" in app_js
+    assert "keepalive: true" in app_js
+    assert "credentials: 'same-origin'" in app_js
+    assert "caches.open('readout-v13')" in app_js
+    assert "const CACHE_NAME = 'readout-v13';" in sw_js
+    assert "style.css?v=13" in index_html
+    assert "app.js?v=13" in index_html
+    print("[PASS] test_concurrent_mark_listened_and_offline_queue_assets")
+
+
 if __name__ == "__main__":
     test_int_to_kanji()
     test_normalize_numbers_for_tts()
@@ -519,4 +564,5 @@ if __name__ == "__main__":
     test_pdf_guard_skips_gemini_and_marks_failed()
     test_startup_recovery_for_stuck_processing_items()
     test_rewrite_content_max_chars_80000()
+    test_concurrent_mark_listened_and_offline_queue_assets()
     print("\nALL READOUT IMPROVEMENT UNIT TESTS PASSED!")

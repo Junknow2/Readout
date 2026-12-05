@@ -14,6 +14,11 @@
   let isPlayingTransitionChime = false;
   let pendingNextTrackId = null;
   const autoMarkingListenedIds = new Set();
+  const PENDING_LISTENED_STORAGE_KEY = 'readout_pending_listened_ids';
+  const pendingListenedIds = loadPendingListenedIds();
+  let flushPendingListenedPromise = null;
+  let lastFlushTriggerAt = 0;
+  let fetchQueueSeq = 0;
   const TRANSITION_CHIME_URL = '/static/audio/transition_chime.mp3';
   let cachedAudioUrls = new Set();
   const speeds = [1.0, 1.25, 1.5, 2.0];
@@ -119,6 +124,110 @@
     });
   }
 
+  function loadPendingListenedIds() {
+    try {
+      const raw = localStorage.getItem(PENDING_LISTENED_STORAGE_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter(id => typeof id === 'string' && id.length > 0));
+      }
+    } catch (err) {
+      console.warn('[App] Failed to load pending listened IDs:', err);
+    }
+    return new Set();
+  }
+
+  function savePendingListenedIds() {
+    try {
+      localStorage.setItem(
+        PENDING_LISTENED_STORAGE_KEY,
+        JSON.stringify(Array.from(pendingListenedIds))
+      );
+    } catch (err) {
+      console.warn('[App] Failed to persist pending listened IDs:', err);
+    }
+  }
+
+  function addPendingListenedId(itemId) {
+    if (!itemId) return;
+    if (!pendingListenedIds.has(itemId)) {
+      pendingListenedIds.add(itemId);
+      savePendingListenedIds();
+    }
+  }
+
+  function removePendingListenedId(itemId) {
+    if (!itemId) return;
+    if (pendingListenedIds.delete(itemId)) {
+      savePendingListenedIds();
+    }
+  }
+
+  async function syncMarkListenedToServer(itemId) {
+    if (!itemId) return { synced: false, skipped: true };
+    if (autoMarkingListenedIds.has(itemId)) {
+      return { synced: false, inFlight: true };
+    }
+    autoMarkingListenedIds.add(itemId);
+    try {
+      const res = await fetch(`/api/queue/${encodeURIComponent(itemId)}/listened`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+      });
+      if (res.ok || res.status === 404) {
+        removePendingListenedId(itemId);
+        return { synced: true, status: res.status };
+      }
+      console.warn(`[App] Mark listened returned HTTP ${res.status} for ${itemId}; keeping in pending queue`);
+      return { synced: false, status: res.status };
+    } catch (err) {
+      console.warn(`[App] Mark listened failed for ${itemId} (may be offline); keeping in pending queue:`, err);
+      return { synced: false, error: err };
+    } finally {
+      autoMarkingListenedIds.delete(itemId);
+    }
+  }
+
+  async function flushPendingListened(options = {}) {
+    const { minIntervalMs = 0 } = options;
+    if (pendingListenedIds.size === 0) {
+      return { syncedCount: 0, remainingCount: 0 };
+    }
+    if (!navigator.onLine) {
+      return { syncedCount: 0, remainingCount: pendingListenedIds.size };
+    }
+    if (flushPendingListenedPromise) {
+      return flushPendingListenedPromise;
+    }
+    const now = Date.now();
+    if (minIntervalMs > 0 && now - lastFlushTriggerAt < minIntervalMs) {
+      return { syncedCount: 0, remainingCount: pendingListenedIds.size, debounced: true };
+    }
+    lastFlushTriggerAt = now;
+
+    flushPendingListenedPromise = (async () => {
+      let syncedCount = 0;
+      const idsToSync = Array.from(pendingListenedIds);
+      for (const id of idsToSync) {
+        if (!navigator.onLine) break;
+        if (!pendingListenedIds.has(id)) continue;
+        const result = await syncMarkListenedToServer(id);
+        if (result.synced) {
+          syncedCount += 1;
+        }
+      }
+      return { syncedCount, remainingCount: pendingListenedIds.size };
+    })();
+
+    try {
+      return await flushPendingListenedPromise;
+    } finally {
+      flushPendingListenedPromise = null;
+    }
+  }
+
   function updateNetworkStatus() {
     if (navigator.onLine) {
       networkBadge.textContent = 'ONLINE';
@@ -130,8 +239,31 @@
     }
   }
 
-  window.addEventListener('online', updateNetworkStatus);
+  window.addEventListener('online', () => {
+    updateNetworkStatus();
+    flushPendingListened().then((res) => {
+      if (res && res.syncedCount > 0) {
+        fetchQueue({ skipFlush: true });
+      }
+    });
+  });
   window.addEventListener('offline', updateNetworkStatus);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      flushPendingListened({ minIntervalMs: 1500 }).then((res) => {
+        if (res && res.syncedCount > 0) {
+          fetchQueue({ skipFlush: true });
+        }
+      });
+    }
+  });
+  window.addEventListener('focus', () => {
+    flushPendingListened({ minIntervalMs: 1500 }).then((res) => {
+      if (res && res.syncedCount > 0) {
+        fetchQueue({ skipFlush: true });
+      }
+    });
+  });
   updateNetworkStatus();
 
   // -------------------------------------------------------------
@@ -212,7 +344,7 @@
   async function checkOfflineCache() {
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('readout-v12');
+      const cache = await caches.open('readout-v13');
       for (const item of queue) {
         if (item.has_audio !== false && !item.audio_deleted && item.status === 'ready' && item.audio_filename) {
           const audioUrl = `/audio/${item.audio_filename}`;
@@ -257,14 +389,29 @@
     queueFilterListened.addEventListener('click', () => switchQueueFilter('listened'));
   }
 
-  async function fetchQueue() {
+  async function fetchQueue(options = {}) {
+    const { skipFlush = false } = options;
     try {
-      const endpoint = queueFilter === 'listened' ? '/api/queue?filter=listened' : '/api/queue';
-      const res = await fetch(endpoint);
+      if (!skipFlush && pendingListenedIds.size > 0 && navigator.onLine) {
+        await flushPendingListened();
+      }
+      const reqFilter = queueFilter;
+      const mySeq = ++fetchQueueSeq;
+      const endpoint = reqFilter === 'listened' ? '/api/queue?filter=listened' : '/api/queue';
+      const res = await fetch(endpoint, { credentials: 'same-origin' });
       if (!res.ok) throw new Error('Failed to fetch queue');
       const data = await res.json();
-      
-      queue = data;
+
+      // Ignore stale responses if a newer fetchQueue or local mutation occurred in the meantime
+      if (mySeq !== fetchQueueSeq || reqFilter !== queueFilter) {
+        return;
+      }
+
+      // Never let locally pending-listened items flicker back into the unread view
+      queue = queueFilter === 'unread'
+        ? data.filter(it => !pendingListenedIds.has(it.id))
+        : data;
+
       if (currentTrackId) {
         currentIndex = queue.findIndex(it => it.id === currentTrackId);
       } else {
@@ -348,29 +495,64 @@
   }
 
   async function markListened(itemId) {
-    try {
-      await fetch(`/api/queue/${itemId}/listened`, { method: 'POST' });
-      showToast('既読にしました（「既読」タブから振り返り可能）');
-      if (currentTrackId === itemId) {
-        audio.pause();
-        isPlaying = false;
-        updatePlayPauseUI();
-        const nextIdx = queue.findIndex((it, idx) => idx > currentIndex && it.status === 'ready');
+    if (!itemId) return;
+    addPendingListenedId(itemId);
+    fetchQueueSeq += 1;
+
+    let nextTrackIdToPlay = null;
+    if (currentTrackId === itemId) {
+      audio.pause();
+      isPlaying = false;
+      updatePlayPauseUI();
+      const nextItem = queue.find((it, idx) =>
+        idx > currentIndex && it.id !== itemId && it.status === 'ready' && !pendingListenedIds.has(it.id)
+      );
+      if (nextItem) {
+        nextTrackIdToPlay = nextItem.id;
+      }
+    }
+
+    if (queueFilter === 'unread') {
+      queue = queue.filter(it => it.id !== itemId);
+    } else {
+      const target = queue.find(it => it.id === itemId);
+      if (target) target.status = 'listened';
+    }
+
+    if (currentTrackId === itemId) {
+      if (nextTrackIdToPlay) {
+        const nextIdx = queue.findIndex(it => it.id === nextTrackIdToPlay);
         if (nextIdx !== -1) {
           loadTrack(nextIdx, true);
         } else {
           resetPlayer();
         }
+      } else {
+        resetPlayer();
       }
-      await fetchQueue();
-    } catch (err) {
-      console.error(err);
+    } else {
+      if (currentTrackId) {
+        currentIndex = queue.findIndex(it => it.id === currentTrackId);
+      }
+      renderQueue();
+    }
+
+    const res = await syncMarkListenedToServer(itemId);
+    if (res.synced) {
+      showToast('既読にしました（「既読」タブから振り返り可能）');
+      await fetchQueue({ skipFlush: true });
+    } else {
+      showToast('既読にしました（オンライン復帰時に自動同期します）');
     }
   }
 
   async function markUnread(itemId) {
+    removePendingListenedId(itemId);
     try {
-      const res = await fetch(`/api/queue/${itemId}/unread`, { method: 'POST' });
+      const res = await fetch(`/api/queue/${encodeURIComponent(itemId)}/unread`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail || '未読へ戻せませんでした');
@@ -606,20 +788,14 @@
   }
 
   async function autoMarkTrackListened(itemId) {
-    if (!itemId || autoMarkingListenedIds.has(itemId)) return;
-    autoMarkingListenedIds.add(itemId);
-    try {
-      const res = await fetch(`/api/queue/${itemId}/listened`, { method: 'POST' });
-      if (res.ok) {
+    if (!itemId) return;
+    addPendingListenedId(itemId);
+    const res = await syncMarkListenedToServer(itemId);
+    if (res.synced) {
+      if (res.status !== 404) {
         showToast('再生完了・既読にしました');
-      } else {
-        console.warn(`Auto-mark listened returned HTTP ${res.status} for ${itemId}`);
       }
-    } catch (err) {
-      console.warn('Auto-mark listened failed (may be offline):', err);
-    } finally {
-      autoMarkingListenedIds.delete(itemId);
-      fetchQueue();
+      fetchQueue({ skipFlush: true });
     }
   }
 
@@ -673,7 +849,11 @@
     let nextItem = null;
     if (currentIndex >= 0) {
       for (let i = currentIndex + 1; i < queue.length; i++) {
-        if (queue[i].id !== finishedId && queue[i].status === 'ready') {
+        if (
+          queue[i].id !== finishedId &&
+          queue[i].status === 'ready' &&
+          !pendingListenedIds.has(queue[i].id)
+        ) {
           nextItem = queue[i];
           break;
         }
@@ -682,8 +862,12 @@
 
     // 2. Auto-mark finished unread track as listened (既読) and update local UI immediately
     let removedFromView = false;
-    if (finishedItem && finishedItem.status !== 'listened' && !autoMarkingListenedIds.has(finishedId)) {
-      finishedItem.status = 'listened';
+    if (finishedId && (!finishedItem || finishedItem.status !== 'listened')) {
+      if (finishedItem) {
+        finishedItem.status = 'listened';
+      }
+      addPendingListenedId(finishedId);
+      fetchQueueSeq += 1;
       if (queueFilter === 'unread') {
         queue = queue.filter(it => it.id !== finishedId);
         removedFromView = true;

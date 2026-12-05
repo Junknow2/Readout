@@ -13,7 +13,7 @@ PDF_DIR = DATA_DIR / "pdfs"
 QUEUE_FILE = DATA_DIR / "queue.json"
 OUTPUT_DIR = BASE_DIR / "output"
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 def ensure_dirs():
@@ -43,7 +43,7 @@ def save_queue(items: List[Dict[str, Any]]):
         temp_file = QUEUE_FILE.with_suffix(".tmp")
         with open(temp_file, "w", encoding="utf-8") as f:
             json.dump(items, f, ensure_ascii=False, indent=2)
-        shutil.move(str(temp_file), str(QUEUE_FILE))
+        os.replace(str(temp_file), str(QUEUE_FILE))
 
 
 def _enrich_item(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -107,43 +107,45 @@ def add_item(
     original_filename: Optional[str] = None
 ) -> Dict[str, Any]:
     """Create a new queue item with status 'pending'."""
-    items = load_queue()
-    item_id = str(uuid.uuid4())[:8]
-    now = datetime.now(timezone.utc).isoformat()
-    
-    new_item: Dict[str, Any] = {
-        "id": item_id,
-        "url": url,
-        "title": title or "URLを解析中...",
-        "summary": "",
-        "audio_filename": f"{item_id}.mp3",
-        "audio_duration_sec": 0.0,
-        "tts_engine": None,
-        "status": "pending",  # pending -> processing -> ready -> listened (or failed)
-        "error_message": None,
-        "page_count": 1,
-        "item_type": item_type,  # "web" or "pdf"
-        "original_filename": original_filename,
-        "published_at": None,
-        "created_at": now,
-    }
-    items.append(new_item)
-    save_queue(items)
-    return new_item
+    with _lock:
+        items = load_queue()
+        item_id = str(uuid.uuid4())[:8]
+        now = datetime.now(timezone.utc).isoformat()
+        
+        new_item: Dict[str, Any] = {
+            "id": item_id,
+            "url": url,
+            "title": title or "URLを解析中...",
+            "summary": "",
+            "audio_filename": f"{item_id}.mp3",
+            "audio_duration_sec": 0.0,
+            "tts_engine": None,
+            "status": "pending",  # pending -> processing -> ready -> listened (or failed)
+            "error_message": None,
+            "page_count": 1,
+            "item_type": item_type,  # "web" or "pdf"
+            "original_filename": original_filename,
+            "published_at": None,
+            "created_at": now,
+        }
+        items.append(new_item)
+        save_queue(items)
+        return new_item
 
 
 def update_item(item_id: str, **kwargs) -> Optional[Dict[str, Any]]:
-    """Update fields of an existing item."""
-    items = load_queue()
-    updated = None
-    for item in items:
-        if item.get("id") == item_id:
-            item.update(kwargs)
-            updated = item
-            break
-    if updated:
-        save_queue(items)
-    return updated
+    """Update fields of an existing item atomically."""
+    with _lock:
+        items = load_queue()
+        updated = None
+        for item in items:
+            if item.get("id") == item_id:
+                item.update(kwargs)
+                updated = item
+                break
+        if updated:
+            save_queue(items)
+        return updated
 
 
 def mark_listened(item_id: str) -> bool:
@@ -159,20 +161,21 @@ def mark_unread(item_id: str) -> Optional[Dict[str, Any]]:
     Raises FileNotFoundError if the audio file was already deleted.
     Returns None if item does not exist.
     """
-    item = get_item(item_id)
-    if not item:
-        return None
-    audio_filename = item.get("audio_filename") or f"{item_id}.mp3"
-    mp3_path = OUTPUT_DIR / audio_filename
-    if not mp3_path.exists():
-        raise FileNotFoundError("音声ファイルが削除済みのため未読へ戻せません。")
-    updated = update_item(
-        item_id,
-        status="ready",
-        listened_at=None,
-        audio_deleted=False,
-    )
-    return _enrich_item(updated) if updated else None
+    with _lock:
+        item = get_item(item_id)
+        if not item:
+            return None
+        audio_filename = item.get("audio_filename") or f"{item_id}.mp3"
+        mp3_path = OUTPUT_DIR / audio_filename
+        if not mp3_path.exists():
+            raise FileNotFoundError("音声ファイルが削除済みのため未読へ戻せません。")
+        updated = update_item(
+            item_id,
+            status="ready",
+            listened_at=None,
+            audio_deleted=False,
+        )
+        return _enrich_item(updated) if updated else None
 
 
 def _parse_iso_utc(ts: Optional[str]) -> Optional[datetime]:
@@ -197,40 +200,41 @@ def cleanup_listened_audio(retention_days: int = 7) -> Dict[str, Any]:
     ensure_dirs()
     now_utc = datetime.now(timezone.utc)
     cutoff = now_utc - timedelta(days=retention_days)
-    items = load_queue()
-
     deleted_files: List[str] = []
     freed_bytes = 0
-    changed = False
 
-    for item in items:
-        if item.get("status") != "listened":
-            continue
-        ref_dt = _parse_iso_utc(item.get("listened_at") or item.get("created_at"))
-        if ref_dt is None or ref_dt > cutoff:
-            continue
+    with _lock:
+        items = load_queue()
+        changed = False
 
-        audio_filename = item.get("audio_filename") or f"{item.get('id', '')}.mp3"
-        mp3_path = OUTPUT_DIR / audio_filename
-        if mp3_path.exists() and mp3_path.is_file():
-            try:
-                size = mp3_path.stat().st_size
-                mp3_path.unlink()
-                deleted_files.append(audio_filename)
-                freed_bytes += size
+        for item in items:
+            if item.get("status") != "listened":
+                continue
+            ref_dt = _parse_iso_utc(item.get("listened_at") or item.get("created_at"))
+            if ref_dt is None or ref_dt > cutoff:
+                continue
+
+            audio_filename = item.get("audio_filename") or f"{item.get('id', '')}.mp3"
+            mp3_path = OUTPUT_DIR / audio_filename
+            if mp3_path.exists() and mp3_path.is_file():
+                try:
+                    size = mp3_path.stat().st_size
+                    mp3_path.unlink()
+                    deleted_files.append(audio_filename)
+                    freed_bytes += size
+                    item["audio_deleted"] = True
+                    item["audio_deleted_at"] = now_utc.isoformat()
+                    changed = True
+                except Exception as e:
+                    print(f"[Queue/Cleanup] Failed to delete {mp3_path}: {e}")
+            elif not item.get("audio_deleted"):
+                # Already missing on disk; mark flag for consistency
                 item["audio_deleted"] = True
-                item["audio_deleted_at"] = now_utc.isoformat()
+                item.setdefault("audio_deleted_at", now_utc.isoformat())
                 changed = True
-            except Exception as e:
-                print(f"[Queue/Cleanup] Failed to delete {mp3_path}: {e}")
-        elif not item.get("audio_deleted"):
-            # Already missing on disk; mark flag for consistency
-            item["audio_deleted"] = True
-            item.setdefault("audio_deleted_at", now_utc.isoformat())
-            changed = True
 
-    if changed:
-        save_queue(items)
+        if changed:
+            save_queue(items)
 
     if deleted_files:
         print(
@@ -248,38 +252,41 @@ def cleanup_listened_audio(retention_days: int = 7) -> Dict[str, Any]:
 
 def delete_item(item_id: str) -> bool:
     """Remove item from queue and delete its audio/text output files."""
-    items = load_queue()
-    target = None
-    new_items = []
-    for item in items:
-        if item.get("id") == item_id:
-            target = item
-        else:
-            new_items.append(item)
+    with _lock:
+        items = load_queue()
+        target = None
+        new_items = []
+        for item in items:
+            if item.get("id") == item_id:
+                target = item
+            else:
+                new_items.append(item)
 
-    if target:
-        save_queue(new_items)
-        # Delete output files if present
-        audio_filename = target.get("audio_filename")
-        if audio_filename:
-            mp3_path = OUTPUT_DIR / audio_filename
-            if mp3_path.exists():
-                try:
-                    mp3_path.unlink()
-                except Exception:
-                    pass
-            txt_path = mp3_path.with_suffix(".txt")
-            if txt_path.exists():
-                try:
-                    txt_path.unlink()
-                except Exception:
-                    pass
-        # Delete uploaded PDF if present
-        pdf_file = PDF_DIR / f"{item_id}.pdf"
-        if pdf_file.exists():
+        if target:
+            save_queue(new_items)
+        else:
+            return False
+
+    # Delete output files if present
+    audio_filename = target.get("audio_filename")
+    if audio_filename:
+        mp3_path = OUTPUT_DIR / audio_filename
+        if mp3_path.exists():
             try:
-                pdf_file.unlink()
+                mp3_path.unlink()
             except Exception:
                 pass
-        return True
-    return False
+        txt_path = mp3_path.with_suffix(".txt")
+        if txt_path.exists():
+            try:
+                txt_path.unlink()
+            except Exception:
+                pass
+    # Delete uploaded PDF if present
+    pdf_file = PDF_DIR / f"{item_id}.pdf"
+    if pdf_file.exists():
+        try:
+            pdf_file.unlink()
+        except Exception:
+            pass
+    return True
