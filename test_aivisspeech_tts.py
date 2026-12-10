@@ -2,7 +2,7 @@
 """
 Unit tests for AivisSpeech TTS integration in Readout (poc_pipeline.py).
 Verifies:
-  1. Default configuration & Kanae (Neutral) preset values
+  1. Default configuration & morioki (Normal) preset values
   2. sanitize_script_for_tts() is applied while VOICEPEAK-only normalize_numbers_for_tts() is NOT applied
   3. /audio_query -> preset scale overrides -> /synthesis -> ffmpeg WAV-to-MP3 flow
   4. Per-chunk retry on transient HTTP errors
@@ -32,11 +32,11 @@ class TestAivisSpeechTTS(unittest.TestCase):
     def test_default_constants(self):
         self.assertEqual(poc_pipeline.DEFAULT_TTS_ENGINE, "aivisspeech")
         self.assertEqual(poc_pipeline.AIVISSPEECH_URL, "http://127.0.0.1:10101")
-        self.assertEqual(poc_pipeline.AIVISSPEECH_SPEAKER_ID, 1238228480)
-        self.assertAlmostEqual(poc_pipeline.AIVISSPEECH_SPEED_SCALE, 1.15)
-        self.assertAlmostEqual(poc_pipeline.AIVISSPEECH_INTONATION_SCALE, 0.7)
-        self.assertAlmostEqual(poc_pipeline.AIVISSPEECH_TEMPO_DYNAMICS_SCALE, 0.95)
-        self.assertAlmostEqual(poc_pipeline.AIVISSPEECH_PITCH_SCALE, -0.1)
+        self.assertEqual(poc_pipeline.AIVISSPEECH_SPEAKER_ID, 497929760)
+        self.assertAlmostEqual(poc_pipeline.AIVISSPEECH_SPEED_SCALE, 1.08)
+        self.assertAlmostEqual(poc_pipeline.AIVISSPEECH_INTONATION_SCALE, 1.0)
+        self.assertAlmostEqual(poc_pipeline.AIVISSPEECH_TEMPO_DYNAMICS_SCALE, 0.69)
+        self.assertAlmostEqual(poc_pipeline.AIVISSPEECH_PITCH_SCALE, -0.06)
 
     def test_aivisspeech_skips_number_normalization_and_overrides_preset(self):
         sample = "**4月1日**に1日やってみたところ、十分な成果が得られました。10分でAIの要点を整理できます。"
@@ -105,10 +105,10 @@ class TestAivisSpeechTTS(unittest.TestCase):
             s_url, s_params, s_json = recorded_synthesis_payloads[0]
             self.assertEqual(s_url, f"{poc_pipeline.AIVISSPEECH_URL}/synthesis")
             self.assertEqual(s_params["speaker"], poc_pipeline.AIVISSPEECH_SPEAKER_ID)
-            self.assertAlmostEqual(s_json["speedScale"], 1.15)
-            self.assertAlmostEqual(s_json["intonationScale"], 0.7)
-            self.assertAlmostEqual(s_json["tempoDynamicsScale"], 0.95)
-            self.assertAlmostEqual(s_json["pitchScale"], -0.1)
+            self.assertAlmostEqual(s_json["speedScale"], 1.08)
+            self.assertAlmostEqual(s_json["intonationScale"], 1.0)
+            self.assertAlmostEqual(s_json["tempoDynamicsScale"], 0.69)
+            self.assertAlmostEqual(s_json["pitchScale"], -0.06)
 
     def test_aivisspeech_retries_transient_error(self):
         attempts = {"count": 0}

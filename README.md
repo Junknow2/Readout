@@ -2,7 +2,7 @@
 
 マラソンや屋外ランニング中に「耳で聴いて知識をインプットする」ためのパーソナル音声ニュース・ポッドキャスト生成プラットフォーム。
 
-Web上の記事（技術ブログ、note、海外テックニュース等）のURLや**PDFドキュメント（学術論文、技術レポート、調査資料等）**を入力・アップロードすると、本文抽出 ➜ **OpenAI `gpt-6-luna`（Web記事・Curator） / Gemini 3.8 Flash（マルチモーダルPDF解析）**による耳用リライト・翻訳 ➜ **ローカル音声合成「AivisSpeech」（話者: 金苗・ニュートラル / ID `1238228480`、プリセット `speed=1.15 / intonation=0.7 / tempoDynamics=0.95 / pitch=-0.1`）**による自然でクリアなナレーション音声（192kbps MP3）を非同期自動生成（VOICEPEAK ➜ Edge-TTS の2段自動フォールバック対応）。屋外や直射日光下でも操作しやすい**高視認性PWA（Progressive Web App）**および**Pocket Casts等で購読できるプライベートPodcast RSSフィード**を提供します。
+Web上の記事（技術ブログ、note、海外テックニュース等）のURLや**PDFドキュメント（学術論文、技術レポート、調査資料等）**を入力・アップロードすると、本文抽出 ➜ **OpenAI `gpt-6-luna`（Web記事・Curator） / Gemini 3.8 Flash（マルチモーダルPDF解析）**による耳用リライト・翻訳 ➜ **ローカル音声合成「AivisSpeech」（話者: morioki・ノーマル / ID `497929760`、プリセット `speed=1.08 / intonation=1.0 / tempoDynamics=0.69 / pitch=-0.06`）**による自然でクリアなナレーション音声（192kbps MP3）を非同期自動生成（VOICEPEAK ➜ Edge-TTS の2段自動フォールバック対応）。屋外や直射日光下でも操作しやすい**高視認性PWA（Progressive Web App）**および**Pocket Casts等で購読できるプライベートPodcast RSSフィード**を提供します。
 
 ---
 
@@ -16,7 +16,7 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
      - 脚注（Footnotes）、ヘッダー、フッター、ページ番号、図表注釈、参考文献リスト（References / Bibliography）を【完全に無視・除外】。
      - ラジオ風挨拶を徹底排除し、「{タイトル}についての解説。」から即座に本題へ導入。
      - 2段組やページ跨ぎの文をシームレスに結合し、自然な日本語「です・ます調」のナレーション原稿として出力。
-   - **AivisSpeech（金苗・ニュートラル）高音質朗読**: 生成された原稿を140文字前後の文単位チャンクに分割し、ヘッドレス常駐の AivisSpeech-Engine (`127.0.0.1:10101`) で自然な日本語音声化 ➜ ffmpeg で 192kbps MP3 に結合（障害時は VOICEPEAK ➜ Edge-TTS へ自動フォールバック）。
+   - **AivisSpeech（morioki・ノーマル）高音質朗読**: 生成された原稿を140文字前後の文単位チャンクに分割し、ヘッドレス常駐の AivisSpeech-Engine (`127.0.0.1:10101`) で自然な日本語音声化 ➜ ffmpeg で 192kbps MP3 に結合（障害時は VOICEPEAK ➜ Edge-TTS へ自動フォールバック）。
 
 2. **FastAPI バックエンド & 非同期パイプライン (`main.py`, `queue_manager.py`)**:
    - 内部ポート: `127.0.0.1:8002`
@@ -49,8 +49,8 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - ページ間の重複タイトルやフッターノイズを自動除去し、`gpt-6-luna`（障害時は Gemini `3.5-flash-lite` / `3.5-flash` フォールバック、本文入力上限 80,000 文字 `MAX_REWRITE_CONTENT_CHARS` で長文論考にも対応）で1本の自然なポッドキャスト原稿としてリライト ➜ 1つの高品質音声（MP3）に統合生成。
    - PWAのキュー画面にも「全Nページ結合」バッジを自動表示。
 
-5. **ローカル音声合成「AivisSpeech」（金苗・ニュートラル）既定採用 ＆ 2段フォールバック・エンジン可視化 (`poc_pipeline.py`, `run_aivisspeech.ps1`)**:
-   - **AivisSpeech-Engine ヘッドレス常駐（`127.0.0.1:10101`）**: `run_aivisspeech.ps1` により `AivisSpeech-Engine\run.exe` を `--host 127.0.0.1 --port 10101 --no-use_gpu --cpu_num_threads 2 --disable_sentry` で WMI 非表示起動（`run_server.ps1` からも自動連携）。環境変数（`TTS_ENGINE=aivisspeech`, `AIVISSPEECH_URL`, `AIVISSPEECH_SPEAKER_ID=1238228480`, `AIVISSPEECH_SPEED_SCALE=1.15`, `AIVISSPEECH_INTONATION_SCALE=0.7`, `AIVISSPEECH_TEMPO_DYNAMICS_SCALE=0.95`, `AIVISSPEECH_PITCH_SCALE=-0.1`）でカスタマイズ可能。
+5. **ローカル音声合成「AivisSpeech」（morioki・ノーマル）既定採用 ＆ 2段フォールバック・エンジン可視化 (`poc_pipeline.py`, `run_aivisspeech.ps1`)**:
+   - **AivisSpeech-Engine ヘッドレス常駐（`127.0.0.1:10101`）**: `run_aivisspeech.ps1` により `AivisSpeech-Engine\run.exe` を `--host 127.0.0.1 --port 10101 --no-use_gpu --cpu_num_threads 2 --disable_sentry` で WMI 非表示起動（`run_server.ps1` からも自動連携）。環境変数（`TTS_ENGINE=aivisspeech`, `AIVISSPEECH_URL`, `AIVISSPEECH_SPEAKER_ID=497929760`, `AIVISSPEECH_SPEED_SCALE=1.08`, `AIVISSPEECH_INTONATION_SCALE=1.0`, `AIVISSPEECH_TEMPO_DYNAMICS_SCALE=0.69`, `AIVISSPEECH_PITCH_SCALE=-0.06`）でカスタマイズ可能。
    - **文脈読みの活用 ＆ チャンク合成**: AivisSpeech 送信時は `sanitize_script_for_tts()`（Markdown 記号除去＋英字略語カタカナ化）のみを適用し、VOICEPEAK 専用の `normalize_numbers_for_tts()` は適用せず AivisSpeech 本来の文脈読み（「4月1日」「10分」「十分」等）を活用。文境界で 140 文字前後へ自動分割し、排他ロック `_AIVISSPEECH_LOCK` 下で `/audio_query` ➜ プリセット上書き ➜ `/synthesis` をチャンク単位リトライ付きで実行。
    - **VOICEPEAK（女性2）フォールバック用安定化・漢数字/読み分け正規化**: VOICEPEAK へフォールバック（または `TTS_ENGINE=voicepeak` 指定）した際は、120 文字チャンク分割・クールダウン（0.4 秒）・リトライ（最大 3 回、1.5 秒→3 秒バックオフ）に加え、`normalize_numbers_for_tts()` / `normalize_jubun_for_tts()` により「十分（じゅうぶん / じゅっぷん）」・分数「1/10・10分の1」の読み分けおよび年号・数値・連続漢数字・全角数字の漢数字正規化を自動適用（画面表示用テキストは算用数字・漢字のまま保持）。
    - **記事公開日の冒頭読み上げ**: Web記事（`<meta>` / JSON-LD / `<time>`）、PDF（`CreationDate`）、Curator 記事から公開日（`published_at`）を自動抽出し、有効な日付がある場合はタイトル直後に「`{YYYY}年{M}月{D}日の記事です。`」（年月のみの場合は「`{YYYY}年{M}月の記事です。`」）を自動挿入（不明時は省略）。
@@ -134,7 +134,7 @@ cd C:\Users\Jun\Documents\Dev\Readout
 1. スマホまたはPCのブラウザ（Chrome / Edge / Safari）で `http://127.0.0.1:8002`（または公開トンネルURL）を開きます。
 2. 「ホーム画面に追加」「アプリをインストール」でPWAとしてインストール可能。
 3. 「📥 追加 (URL/PDF)」タブから PDF ファイルをアップロード、または聴きたい記事の URL をペーストして「追加」を押すと、自動で「🎧 再生キュー」タブへ移動し生成状況を確認できます。
-4. Web 記事は `gpt-6-luna`、PDF は `Gemini 3.8 Flash` によるリライトと AivisSpeech（金苗・ニュートラル）による高品質音声化が完了し、キューに「READY」として追加されます（万一の障害時は VOICEPEAK ➜ Edge-TTS に自動フォールバック）。
+4. Web 記事は `gpt-6-luna`、PDF は `Gemini 3.8 Flash` によるリライトと AivisSpeech（morioki・ノーマル）による高品質音声化が完了し、キューに「READY」として追加されます（万一の障害時は VOICEPEAK ➜ Edge-TTS に自動フォールバック）。
 5. 「⚡ オフライン済」バッジが表示されたら、スマホを機内モード（オフライン）にしてもそのまま高音質再生が可能です。
 6. 右上の「Podcast RSS」ボタンを押すと、Pocket Casts 購読用のプライベート RSS フィード URL（`/feed.xml`）がコピーされます。
 
