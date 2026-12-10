@@ -295,6 +295,9 @@
   }
 
   function renderEngineBadge(engine) {
+    if (engine === 'aivisspeech') {
+      return '<span class="badge-tts-engine aivisspeech" title="AivisSpeechで生成">✨ AivisSpeech</span>';
+    }
     if (engine === 'voicepeak') {
       return '<span class="badge-tts-engine voicepeak" title="VOICEPEAKで生成">🎙️ VOICEPEAK</span>';
     }
@@ -344,7 +347,7 @@
   async function checkOfflineCache() {
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('readout-v13');
+      const cache = await caches.open('readout-v14');
       for (const item of queue) {
         if (item.has_audio !== false && !item.audio_deleted && item.status === 'ready' && item.audio_filename) {
           const audioUrl = `/audio/${item.audio_filename}`;

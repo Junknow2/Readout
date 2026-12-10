@@ -354,8 +354,13 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
         txt_path = mp3_path.with_suffix(".txt")
         txt_path.write_text(script_text, encoding="utf-8")
 
-        # Step C: TTS
-        used_engine = await poc_pipeline.generate_speech_async(script_text, mp3_path, voice=chosen_voice)
+        # Step C: TTS (defaults to poc_pipeline.DEFAULT_TTS_ENGINE: AivisSpeech -> VOICEPEAK -> Edge-TTS)
+        used_engine = await poc_pipeline.generate_speech_async(
+            script_text,
+            mp3_path,
+            voice=chosen_voice,
+            engine=poc_pipeline.DEFAULT_TTS_ENGINE,
+        )
 
         # Measure audio duration
         duration_sec = 0.0
@@ -974,7 +979,12 @@ async def _synthesize_curator_queue_item(item_id: str, script_text: str):
     """Background TTS fallback when a curator part is enqueued before pre-synthesis finishes."""
     try:
         mp3_path = OUTPUT_DIR / f"{item_id}.mp3"
-        used_engine = await poc_pipeline.generate_speech_async(script_text, mp3_path, voice=poc_pipeline.DEFAULT_VOICE)
+        used_engine = await poc_pipeline.generate_speech_async(
+            script_text,
+            mp3_path,
+            voice=poc_pipeline.DEFAULT_VOICE,
+            engine=poc_pipeline.DEFAULT_TTS_ENGINE,
+        )
         dur = 0.0
         try:
             dur = round(MP3(str(mp3_path)).info.length, 1)

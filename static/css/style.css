@@ -1595,7 +1595,7 @@ body {
   color: #0A0A0E;
 }
 
-/* Subtle TTS Engine Badge (VOICEPEAK / Edge-TTS) */
+/* Subtle TTS Engine Badge (AivisSpeech / VOICEPEAK / Edge-TTS) */
 .badge-tts-engine {
   display: inline-flex;
   align-items: center;
@@ -1606,6 +1606,12 @@ body {
   border-radius: 6px;
   letter-spacing: 0.2px;
   white-space: nowrap;
+}
+
+.badge-tts-engine.aivisspeech {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.34);
 }
 
 .badge-tts-engine.voicepeak {

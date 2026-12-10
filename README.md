@@ -2,7 +2,7 @@
 
 マラソンや屋外ランニング中に「耳で聴いて知識をインプットする」ためのパーソナル音声ニュース・ポッドキャスト生成プラットフォーム。
 
-Web上の記事（技術ブログ、note、海外テックニュース等）のURLや**PDFドキュメント（学術論文、技術レポート、調査資料等）**を入力・アップロードすると、本文抽出 ➜ **OpenAI `gpt-6-luna`（Web記事・Curator） / Gemini 3.8 Flash（マルチモーダルPDF解析）**による耳用リライト・翻訳 ➜ **ローカル音声合成「VOICEPEAK」（ナレーター: 女性2 / Japanese Female 2）**による圧倒的に自然でクリアなナレーション音声（192kbps MP3）を非同期自動生成（Edge-TTS 自動フォールバック対応）。屋外や直射日光下でも操作しやすい**高視認性PWA（Progressive Web App）**および**Pocket Casts等で購読できるプライベートPodcast RSSフィード**を提供します。
+Web上の記事（技術ブログ、note、海外テックニュース等）のURLや**PDFドキュメント（学術論文、技術レポート、調査資料等）**を入力・アップロードすると、本文抽出 ➜ **OpenAI `gpt-6-luna`（Web記事・Curator） / Gemini 3.8 Flash（マルチモーダルPDF解析）**による耳用リライト・翻訳 ➜ **ローカル音声合成「AivisSpeech」（話者: 金苗・ニュートラル / ID `1238228480`、プリセット `speed=1.15 / intonation=0.7 / tempoDynamics=0.95 / pitch=-0.1`）**による自然でクリアなナレーション音声（192kbps MP3）を非同期自動生成（VOICEPEAK ➜ Edge-TTS の2段自動フォールバック対応）。屋外や直射日光下でも操作しやすい**高視認性PWA（Progressive Web App）**および**Pocket Casts等で購読できるプライベートPodcast RSSフィード**を提供します。
 
 ---
 
@@ -16,7 +16,7 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
      - 脚注（Footnotes）、ヘッダー、フッター、ページ番号、図表注釈、参考文献リスト（References / Bibliography）を【完全に無視・除外】。
      - ラジオ風挨拶を徹底排除し、「{タイトル}についての解説。」から即座に本題へ導入。
      - 2段組やページ跨ぎの文をシームレスに結合し、自然な日本語「です・ます調」のナレーション原稿として出力。
-   - **VOICEPEAK（女性2）高音質朗読**: 生成された原稿を120文字チャンクに最適分割し、VOICEPEAK で美しい日本語音声化 ➜ ffmpeg で 192kbps MP3 に結合。
+   - **AivisSpeech（金苗・ニュートラル）高音質朗読**: 生成された原稿を140文字前後の文単位チャンクに分割し、ヘッドレス常駐の AivisSpeech-Engine (`127.0.0.1:10101`) で自然な日本語音声化 ➜ ffmpeg で 192kbps MP3 に結合（障害時は VOICEPEAK ➜ Edge-TTS へ自動フォールバック）。
 
 2. **FastAPI バックエンド & 非同期パイプライン (`main.py`, `queue_manager.py`)**:
    - 内部ポート: `127.0.0.1:8002`
@@ -49,15 +49,13 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - ページ間の重複タイトルやフッターノイズを自動除去し、`gpt-6-luna`（障害時は Gemini `3.5-flash-lite` / `3.5-flash` フォールバック、本文入力上限 80,000 文字 `MAX_REWRITE_CONTENT_CHARS` で長文論考にも対応）で1本の自然なポッドキャスト原稿としてリライト ➜ 1つの高品質音声（MP3）に統合生成。
    - PWAのキュー画面にも「全Nページ結合」バッジを自動表示。
 
-5. **最高峰ローカル音声合成「VOICEPEAK」（女性2）＆ 安定化・エンジン可視化 (`poc_pipeline.py`)**:
-   - 音声エンジンとしてローカルに導入された「VOICEPEAK」（ナレーター: `Japanese Female 2` / 女性2）を標準採用。クラウドTTSを凌駕する自然なアクセント・滑らかな抑揚を実現。
-   - **インテリジェント・センテンス分割 ＆ 長文合成安定化**: VOICEPEAK CLI の文字数上限（140文字/回）を克服するため文境界で120文字前後へ自動分割。チャンク間のクールダウン待機（0.4秒）と、一時的なアクセス違反（`code 3221225477`）や多重起動ガード（`code 1`）に対する**チャンク単位の自動リトライ（最大3回、1.5秒→3秒バックオフ）**により長文でも安定完走。
-   - **英単語・アルファベットの徹底カタカナ化 ＆ TTS専用・漢数字/読み分け正規化**: Web記事・PDF・Curator の全原稿生成プロンプトで英単語・略語・媒体名・人名を自然なカタカナ読みへ変換し、数値は半角アラビア数字へ統一するルールを適用。さらに TTS 直前の軽量サニタイザー（`AI`→`エーアイ`, `ROI`→`アールオーアイ` 等）に加えて、VOICEPEAK 送信直前のみ `normalize_numbers_for_tts()`（および前段の `normalize_jubun_for_tts()`）により以下を自動正規化（画面表示用テキストは算用数字・漢字のまま保持）：
-     - **「十分（じゅうぶん / じゅっぷん）」・分数「1/10・10分の1（じゅうぶんの〜）」の読み分け（漢数字変換前に実行）**: 複合語（`不十分`→`ふじゅうぶん`, `十二分`→`じゅうにぶん`）、分数（`10分の1`/`十分の一`/`1/10`→`じゅうぶんの一` 等、全角含む）、および意味の「十分」（`十分な`/`十分に`/`必要十分` 等→`じゅうぶん`）をひらがな化。時間の `10分`/`10分間`/`10分前`/`二十分`/`3時十分`/`十分間`/`十分前`、日付 `2026/1/10`/`1/10(土)`/`1/10日`、URL・英数字コード・バージョン番号には誤変換防止ガードを適用。
-     - **年号・数値・連続漢数字・全角数字の漢数字正規化**: 年号・日付・カンマ付き数値・割合・小数、ならびに位取りなし連続漢数字（例: `二〇二四年`→`二千二十四年`）および全角数字（例: `２０２４年`→`二千二十四年`）を自然な漢数字へ変換（例: `2026年11月29日`→`二千二十六年十一月二十九日`, `1,500億円`→`千五百億円`, `12.5%`→`十二てん五パーセント`）。`GPT-4o`/`v15` 等の英数字識別子や一般熟語（`七五三`/`三三九度` 等）に対する誤変換防止ガードを装備。
+5. **ローカル音声合成「AivisSpeech」（金苗・ニュートラル）既定採用 ＆ 2段フォールバック・エンジン可視化 (`poc_pipeline.py`, `run_aivisspeech.ps1`)**:
+   - **AivisSpeech-Engine ヘッドレス常駐（`127.0.0.1:10101`）**: `run_aivisspeech.ps1` により `AivisSpeech-Engine\run.exe` を `--host 127.0.0.1 --port 10101 --no-use_gpu --cpu_num_threads 2 --disable_sentry` で WMI 非表示起動（`run_server.ps1` からも自動連携）。環境変数（`TTS_ENGINE=aivisspeech`, `AIVISSPEECH_URL`, `AIVISSPEECH_SPEAKER_ID=1238228480`, `AIVISSPEECH_SPEED_SCALE=1.15`, `AIVISSPEECH_INTONATION_SCALE=0.7`, `AIVISSPEECH_TEMPO_DYNAMICS_SCALE=0.95`, `AIVISSPEECH_PITCH_SCALE=-0.1`）でカスタマイズ可能。
+   - **文脈読みの活用 ＆ チャンク合成**: AivisSpeech 送信時は `sanitize_script_for_tts()`（Markdown 記号除去＋英字略語カタカナ化）のみを適用し、VOICEPEAK 専用の `normalize_numbers_for_tts()` は適用せず AivisSpeech 本来の文脈読み（「4月1日」「10分」「十分」等）を活用。文境界で 140 文字前後へ自動分割し、排他ロック `_AIVISSPEECH_LOCK` 下で `/audio_query` ➜ プリセット上書き ➜ `/synthesis` をチャンク単位リトライ付きで実行。
+   - **VOICEPEAK（女性2）フォールバック用安定化・漢数字/読み分け正規化**: VOICEPEAK へフォールバック（または `TTS_ENGINE=voicepeak` 指定）した際は、120 文字チャンク分割・クールダウン（0.4 秒）・リトライ（最大 3 回、1.5 秒→3 秒バックオフ）に加え、`normalize_numbers_for_tts()` / `normalize_jubun_for_tts()` により「十分（じゅうぶん / じゅっぷん）」・分数「1/10・10分の1」の読み分けおよび年号・数値・連続漢数字・全角数字の漢数字正規化を自動適用（画面表示用テキストは算用数字・漢字のまま保持）。
    - **記事公開日の冒頭読み上げ**: Web記事（`<meta>` / JSON-LD / `<time>`）、PDF（`CreationDate`）、Curator 記事から公開日（`published_at`）を自動抽出し、有効な日付がある場合はタイトル直後に「`{YYYY}年{M}月{D}日の記事です。`」（年月のみの場合は「`{YYYY}年{M}月の記事です。`」）を自動挿入（不明時は省略）。
-   - **ffmpeg concat 192kbps エンコード**: 生成されたチャンク WAV 群を ffmpeg の concat demuxer で無劣化・シームレスに結合し、192kbps MP3 として高速エンコード。作業後の一時ファイルは自動安全消去。
-   - **自動フォールバック ＆ 使用エンジンバッジ表示**: VOICEPEAK 未検出時やリトライ上限超過時は `edge_tts`（`ja-JP-NanamiNeural`）へ自動フォールバック。実際に使用したエンジン（`tts_engine`）を各アイテム・Curator パートへ記録し、UI 上に控えめなバッジ（`🎙️ VOICEPEAK` / `🔊 Edge-TTS`）を表示。
+   - **ffmpeg concat 192kbps エンコード**: 生成されたチャンク WAV 群を共通ヘルパー `_convert_wavs_to_mp3()`（ffmpeg concat demuxer）で無劣化・シームレスに結合し、192kbps MP3 として高速エンコード。作業後の一時ファイルは自動安全消去。
+   - **2段自動フォールバック ＆ 使用エンジンバッジ表示**: `AivisSpeech` ➜ `VOICEPEAK`（`Japanese Female 2`） ➜ `Edge-TTS`（`ja-JP-NanamiNeural`）の順で自動フォールバック。実際に使用したエンジン（`tts_engine`）を各アイテム・Curator パートへ記録し、UI 上にバッジ（`✨ AivisSpeech` / `🎙️ VOICEPEAK` / `🔊 Edge-TTS`）を表示。
 
 6. **Personal Knowledge Curator（1〜6章集中：AI 記事発見・選定 ＆ 元記事忠実リライト ＆ 深夜事前音声化）(`curator_sources.py`, `curator_engine.py`, `usage_tracker.py`, `run_curator_daily.bat`)**:
    - **29 媒体 RSS 拡充・深掘り走査 ＆ 厳格なハルシネーション/ペイウォール排除（Search Grounding デフォルト無効化で従量課金ゼロ化）**:
@@ -100,15 +98,17 @@ Readout/
 ├── main.py                # FastAPI メインアプリケーション (Curator/PDF/キュー/Podcast RSS API)
 ├── usage_tracker.py       # エコシステム共通 SQLite WAL API トークン・コスト記録モジュール
 ├── curator_sources.py     # Curator 情報ソース巡回・実アクセス検証・ペイウォール排除
-├── curator_engine.py      # Curator 7軸評価・枠別選考・元記事忠実リライト(gpt-6-luna)・逐次VOICEPEAK音声化
+├── curator_engine.py      # Curator 7軸評価・枠別選考・元記事忠実リライト(gpt-6-luna)・逐次TTS音声化
 ├── queue_manager.py       # キュー永続化マネージャー (PDF削除連動)
-├── poc_pipeline.py        # 抽出・gpt-6-luna Webリライト・Gemini PDFリライト・VOICEPEAK/Edge-TTS パイプライン
+├── poc_pipeline.py        # 抽出・gpt-6-luna Webリライト・Gemini PDFリライト・AivisSpeech/VOICEPEAK/Edge-TTS パイプライン
+├── test_aivisspeech_tts.py        # AivisSpeech TTS 統合・フォールバック単体テスト
 ├── test_curator_verification.py   # Personal Knowledge Curator 自動検証テスト
 ├── test_voicepeak_verification.py # VOICEPEAK 統合・音声検証テストスクリプト
-├── test_pdf_verification.py       # PDF 解析・VOICEPEAK 音声化結合テストスクリプト
+├── test_pdf_verification.py       # PDF 解析・音声化結合テストスクリプト
+├── run_aivisspeech.ps1    # AivisSpeech-Engine ヘッドレス常駐起動 PowerShell (:10101)
 ├── run_curator_daily.bat  # 毎日03:00 自動キュレーション＆事前音声化バッチ (ReadoutDailyCurator)
 ├── run_server.bat         # サーバー起動バッチ
-├── run_server.ps1         # サーバー起動 PowerShell (Win32_Process非表示自立起動)
+├── run_server.ps1         # サーバー起動 PowerShell (AivisSpeech連携 + Win32_Process非表示自立起動)
 ├── requirements.txt       # 依存ライブラリ
 └── venv/                  # 専用仮想環境 (Python 3.12)
 
@@ -134,7 +134,7 @@ cd C:\Users\Jun\Documents\Dev\Readout
 1. スマホまたはPCのブラウザ（Chrome / Edge / Safari）で `http://127.0.0.1:8002`（または公開トンネルURL）を開きます。
 2. 「ホーム画面に追加」「アプリをインストール」でPWAとしてインストール可能。
 3. 「📥 追加 (URL/PDF)」タブから PDF ファイルをアップロード、または聴きたい記事の URL をペーストして「追加」を押すと、自動で「🎧 再生キュー」タブへ移動し生成状況を確認できます。
-4. Web 記事は `gpt-6-luna`、PDF は `Gemini 3.8 Flash` によるリライトと VOICEPEAK（女性2）による高品質音声化が完了し、キューに「READY」として追加されます（万一の障害時は Edge-TTS に自動フォールバック）。
+4. Web 記事は `gpt-6-luna`、PDF は `Gemini 3.8 Flash` によるリライトと AivisSpeech（金苗・ニュートラル）による高品質音声化が完了し、キューに「READY」として追加されます（万一の障害時は VOICEPEAK ➜ Edge-TTS に自動フォールバック）。
 5. 「⚡ オフライン済」バッジが表示されたら、スマホを機内モード（オフライン）にしてもそのまま高音質再生が可能です。
 6. 右上の「Podcast RSS」ボタンを押すと、Pocket Casts 購読用のプライベート RSS フィード URL（`/feed.xml`）がコピーされます。
 

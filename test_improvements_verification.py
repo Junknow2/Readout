@@ -538,7 +538,7 @@ def test_concurrent_mark_listened_and_offline_queue_assets():
             assert len(active) == 0, f"Expected 0 unread items after concurrent mark_listened, got {len(active)}"
             assert len(listened) == 12, f"Expected 12 listened items, got {len(listened)}"
 
-    # 2. Verify PWA v13 cache bump & persistent pending-listened queue markers
+    # 2. Verify PWA v14 cache bump & persistent pending-listened queue markers
     app_js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
     sw_js = (BASE_DIR / "static" / "sw.js").read_text(encoding="utf-8")
     index_html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
@@ -547,10 +547,10 @@ def test_concurrent_mark_listened_and_offline_queue_assets():
     assert "flushPendingListened" in app_js
     assert "keepalive: true" in app_js
     assert "credentials: 'same-origin'" in app_js
-    assert "caches.open('readout-v13')" in app_js
-    assert "const CACHE_NAME = 'readout-v13';" in sw_js
-    assert "style.css?v=13" in index_html
-    assert "app.js?v=13" in index_html
+    assert "caches.open('readout-v14')" in app_js
+    assert "const CACHE_NAME = 'readout-v14';" in sw_js
+    assert "style.css?v=14" in index_html
+    assert "app.js?v=14" in index_html
     print("[PASS] test_concurrent_mark_listened_and_offline_queue_assets")
 
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readout-v13';
+const CACHE_NAME = 'readout-v14';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',

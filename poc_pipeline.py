@@ -3,7 +3,7 @@
 Readout - Minimal PoC Pipeline
 Step 1: URL Content Extraction (trafilatura + multipage crawler)
 Step 2: Ear-friendly Rewriting & Translation (OpenAI gpt-6-luna primary for text, Gemini 3.8 Flash for PDF)
-Step 3: High-Quality Audio Synthesis (VOICEPEAK with Edge-TTS Fallback)
+Step 3: High-Quality Audio Synthesis (AivisSpeech primary, VOICEPEAK -> Edge-TTS Fallback)
 """
 
 import os
@@ -63,7 +63,13 @@ DEFAULT_MODEL = DEFAULT_TEXT_MODEL
 FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
 VOICEPEAK_PATH = Path(os.getenv("VOICEPEAK_PATH", r"C:\Program Files\VOICEPEAK\voicepeak.exe"))
 DEFAULT_VOICE = "Japanese Female 2"  # VOICEPEAK narrator
-DEFAULT_TTS_ENGINE = "voicepeak"    # "voicepeak" or "edge_tts"
+DEFAULT_TTS_ENGINE = os.getenv("TTS_ENGINE", "aivisspeech").strip().lower() or "aivisspeech"  # "aivisspeech", "voicepeak", or "edge_tts"
+AIVISSPEECH_URL = os.getenv("AIVISSPEECH_URL", "http://127.0.0.1:10101").rstrip("/")
+AIVISSPEECH_SPEAKER_ID = int(os.getenv("AIVISSPEECH_SPEAKER_ID", "1238228480"))  # 金苗・ニュートラル
+AIVISSPEECH_SPEED_SCALE = float(os.getenv("AIVISSPEECH_SPEED_SCALE", "1.15"))
+AIVISSPEECH_INTONATION_SCALE = float(os.getenv("AIVISSPEECH_INTONATION_SCALE", "0.7"))
+AIVISSPEECH_TEMPO_DYNAMICS_SCALE = float(os.getenv("AIVISSPEECH_TEMPO_DYNAMICS_SCALE", "0.95"))
+AIVISSPEECH_PITCH_SCALE = float(os.getenv("AIVISSPEECH_PITCH_SCALE", "-0.1"))
 FALLBACK_EDGE_VOICE = "ja-JP-NanamiNeural"  # Fallback voice when using Edge-TTS
 DEFAULT_TEST_URL = "https://github.blog/news-insights/product-news/github-copilot-enterprise-is-now-generally-available/"
 MAX_REWRITE_CONTENT_CHARS = 80000
@@ -1324,6 +1330,151 @@ VOICEPEAK_CHUNK_COOLDOWN_SEC = 0.4
 VOICEPEAK_MAX_RETRIES = 3
 VOICEPEAK_RETRY_BACKOFFS = (1.5, 3.0)
 
+_AIVISSPEECH_LOCK = threading.Lock()
+AIVISSPEECH_TIMEOUT_SEC = float(os.getenv("AIVISSPEECH_TIMEOUT_SEC", "180"))
+AIVISSPEECH_MAX_RETRIES = 3
+AIVISSPEECH_RETRY_BACKOFFS = (1.0, 2.0)
+
+
+def _convert_wavs_to_mp3(wav_files: list[Path], output_mp3_path: Path, work_dir: Path) -> None:
+    """Concatenate one or more WAV files and encode to 192kbps MP3 via ffmpeg."""
+    if not wav_files:
+        raise ValueError("No WAV files provided for MP3 conversion.")
+
+    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    output_mp3_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if len(wav_files) == 1:
+        ff_cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-i", str(wav_files[0]),
+            "-b:a", "192k",
+            str(output_mp3_path),
+        ]
+    else:
+        concat_list = work_dir / "concat_list.txt"
+        with open(concat_list, "w", encoding="utf-8") as f:
+            for w in wav_files:
+                escaped = str(w.resolve()).replace("\\", "/")
+                f.write(f"file '{escaped}'\n")
+
+        ff_cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", str(concat_list),
+            "-b:a", "192k",
+            str(output_mp3_path),
+        ]
+
+    ff_res = subprocess.run(ff_cmd, capture_output=True, text=True, check=False)
+    if ff_res.returncode != 0:
+        err_msg = (ff_res.stderr or ff_res.stdout or "").strip()
+        raise RuntimeError(f"ffmpeg conversion failed (code {ff_res.returncode}): {err_msg}")
+
+    if not output_mp3_path.exists() or output_mp3_path.stat().st_size == 0:
+        raise RuntimeError(f"ffmpeg produced no MP3 file at {output_mp3_path}")
+
+
+def _synthesize_aivisspeech_sync(
+    text: str,
+    output_mp3_path: Path,
+    speaker_id: Optional[int] = None,
+) -> None:
+    """
+    Synchronous worker to synthesize Japanese speech via local AivisSpeech-Engine HTTP API
+    (VOICEVOX-compatible /audio_query + /synthesis) and convert/concat WAV to 192kbps MP3 via ffmpeg.
+    Applies sanitize_script_for_tts() only — intentionally skips VOICEPEAK-only normalize_numbers_for_tts()
+    so AivisSpeech uses its native contextual reading for dates/numbers.
+    """
+    target_speaker = AIVISSPEECH_SPEAKER_ID if speaker_id is None else int(speaker_id)
+    base_url = AIVISSPEECH_URL.rstrip("/")
+
+    output_mp3_path = Path(output_mp3_path)
+    output_mp3_path.parent.mkdir(parents=True, exist_ok=True)
+    timestamp = int(time.time() * 1000)
+    pid = os.getpid()
+    work_dir = output_mp3_path.parent / f"_aivis_tmp_{pid}_{timestamp}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        clean_text = sanitize_script_for_tts(text)
+        chunks = split_text_for_voicepeak(clean_text, max_chars=140)
+        if not chunks:
+            raise ValueError("No text provided for speech synthesis.")
+
+        wav_files: list[Path] = []
+        total_chunks = len(chunks)
+        with _AIVISSPEECH_LOCK:
+            for idx, chunk in enumerate(chunks):
+                temp_wav = work_dir / f"chunk_{idx:04d}.wav"
+                last_error_msg = ""
+                chunk_succeeded = False
+
+                for attempt in range(1, AIVISSPEECH_MAX_RETRIES + 1):
+                    if temp_wav.exists():
+                        try:
+                            temp_wav.unlink()
+                        except Exception:
+                            pass
+
+                    try:
+                        q_resp = requests.post(
+                            f"{base_url}/audio_query",
+                            params={"text": chunk, "speaker": target_speaker},
+                            timeout=AIVISSPEECH_TIMEOUT_SEC,
+                        )
+                        q_resp.raise_for_status()
+                        query = q_resp.json()
+                        query["speedScale"] = AIVISSPEECH_SPEED_SCALE
+                        query["intonationScale"] = AIVISSPEECH_INTONATION_SCALE
+                        query["tempoDynamicsScale"] = AIVISSPEECH_TEMPO_DYNAMICS_SCALE
+                        query["pitchScale"] = AIVISSPEECH_PITCH_SCALE
+
+                        s_resp = requests.post(
+                            f"{base_url}/synthesis",
+                            params={"speaker": target_speaker},
+                            json=query,
+                            timeout=AIVISSPEECH_TIMEOUT_SEC,
+                        )
+                        s_resp.raise_for_status()
+                        wav_bytes = s_resp.content
+                        if not wav_bytes or len(wav_bytes) <= 44:
+                            raise RuntimeError(
+                                f"AivisSpeech returned empty/invalid WAV ({len(wav_bytes) if wav_bytes else 0} bytes)"
+                            )
+                        temp_wav.write_bytes(wav_bytes)
+                        chunk_succeeded = True
+                        break
+                    except Exception as e:
+                        last_error_msg = f"AivisSpeech failed on chunk {idx}: {e}"
+                        if attempt < AIVISSPEECH_MAX_RETRIES:
+                            backoff = (
+                                AIVISSPEECH_RETRY_BACKOFFS[attempt - 1]
+                                if attempt - 1 < len(AIVISSPEECH_RETRY_BACKOFFS)
+                                else AIVISSPEECH_RETRY_BACKOFFS[-1]
+                            )
+                            print(
+                                f"  [!] {last_error_msg} — retrying chunk {idx + 1}/{total_chunks} "
+                                f"(attempt {attempt + 1}/{AIVISSPEECH_MAX_RETRIES}) after {backoff:.1f}s..."
+                            )
+                            time.sleep(backoff)
+
+                if not chunk_succeeded:
+                    raise RuntimeError(f"{last_error_msg} (after {AIVISSPEECH_MAX_RETRIES} attempts)")
+
+                wav_files.append(temp_wav)
+
+        _convert_wavs_to_mp3(wav_files, output_mp3_path, work_dir)
+    finally:
+        if work_dir.exists():
+            try:
+                shutil.rmtree(work_dir, ignore_errors=True)
+            except Exception:
+                pass
+
 
 def _synthesize_voicepeak_sync(text: str, output_mp3_path: Path, narrator: str = DEFAULT_VOICE) -> None:
     """
@@ -1334,8 +1485,7 @@ def _synthesize_voicepeak_sync(text: str, output_mp3_path: Path, narrator: str =
     if not VOICEPEAK_PATH.exists():
         raise FileNotFoundError(f"VOICEPEAK executable not found at {VOICEPEAK_PATH}")
 
-    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
-
+    output_mp3_path = Path(output_mp3_path)
     output_mp3_path.parent.mkdir(parents=True, exist_ok=True)
     timestamp = int(time.time() * 1000)
     pid = os.getpid()
@@ -1403,39 +1553,7 @@ def _synthesize_voicepeak_sync(text: str, output_mp3_path: Path, narrator: str =
                 if idx < total_chunks - 1 and VOICEPEAK_CHUNK_COOLDOWN_SEC > 0:
                     time.sleep(VOICEPEAK_CHUNK_COOLDOWN_SEC)
 
-        # If single chunk, convert directly; if multiple chunks, concatenate using ffmpeg
-        if len(wav_files) == 1:
-            ff_cmd = [
-                ffmpeg_bin,
-                "-y",
-                "-i", str(wav_files[0]),
-                "-b:a", "192k",
-                str(output_mp3_path)
-            ]
-        else:
-            concat_list = work_dir / "concat_list.txt"
-            with open(concat_list, "w", encoding="utf-8") as f:
-                for w in wav_files:
-                    escaped = str(w.resolve()).replace("\\", "/")
-                    f.write(f"file '{escaped}'\n")
-
-            ff_cmd = [
-                ffmpeg_bin,
-                "-y",
-                "-f", "concat",
-                "-safe", "0",
-                "-i", str(concat_list),
-                "-b:a", "192k",
-                str(output_mp3_path)
-            ]
-
-        ff_res = subprocess.run(ff_cmd, capture_output=True, text=True, check=False)
-        if ff_res.returncode != 0:
-            err_msg = (ff_res.stderr or ff_res.stdout or "").strip()
-            raise RuntimeError(f"ffmpeg conversion failed (code {ff_res.returncode}): {err_msg}")
-
-        if not output_mp3_path.exists() or output_mp3_path.stat().st_size == 0:
-            raise RuntimeError(f"ffmpeg produced no MP3 file at {output_mp3_path}")
+        _convert_wavs_to_mp3(wav_files, output_mp3_path, work_dir)
 
     finally:
         # Clean up temporary working directory
@@ -1446,13 +1564,24 @@ def _synthesize_voicepeak_sync(text: str, output_mp3_path: Path, narrator: str =
                 pass
 
 
+async def generate_speech_aivisspeech(text: str, output_path: Path, speaker_id: Optional[int] = None):
+    """Generate MP3 audio from text using local AivisSpeech-Engine HTTP API and ffmpeg."""
+    sid = AIVISSPEECH_SPEAKER_ID if speaker_id is None else int(speaker_id)
+    print(f"[*] Step C: Synthesizing speech with AivisSpeech (speaker: {sid})...")
+    t0 = time.time()
+    await asyncio.to_thread(_synthesize_aivisspeech_sync, text, output_path, sid)
+    elapsed = time.time() - t0
+    file_size_kb = Path(output_path).stat().st_size / 1024
+    print(f"  [+] Generated audio file via AivisSpeech: {output_path} ({file_size_kb:.1f} KB) in {elapsed:.2f}s")
+
+
 async def generate_speech_voicepeak(text: str, output_path: Path, narrator: str = DEFAULT_VOICE):
     """Generate MP3 audio from text using local VOICEPEAK CLI and ffmpeg."""
     print(f"[*] Step C: Synthesizing speech with VOICEPEAK (narrator: {narrator})...")
     t0 = time.time()
     await asyncio.to_thread(_synthesize_voicepeak_sync, text, output_path, narrator)
     elapsed = time.time() - t0
-    file_size_kb = output_path.stat().st_size / 1024
+    file_size_kb = Path(output_path).stat().st_size / 1024
     print(f"  [+] Generated audio file via VOICEPEAK: {output_path} ({file_size_kb:.1f} KB) in {elapsed:.2f}s")
 
 
@@ -1460,6 +1589,7 @@ async def generate_speech_edge_tts(text: str, output_path: Path, voice: str = FA
     """Generate MP3 audio from text using Edge-TTS."""
     print(f"[*] Step C: Synthesizing speech with edge-tts (voice: {voice})...")
     t0 = time.time()
+    output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     communicate = edge_tts.Communicate(text, voice)
     await communicate.save(str(output_path))
@@ -1468,19 +1598,32 @@ async def generate_speech_edge_tts(text: str, output_path: Path, voice: str = FA
     print(f"  [+] Generated audio file via edge-tts: {output_path} ({file_size_kb:.1f} KB) in {elapsed:.2f}s")
 
 
-async def generate_speech_async(text: str, output_path: Path, voice: str = DEFAULT_VOICE, engine: str = DEFAULT_TTS_ENGINE) -> str:
+async def generate_speech_async(
+    text: str,
+    output_path: Path,
+    voice: str = DEFAULT_VOICE,
+    engine: Optional[str] = None,
+) -> str:
     """
-    Generate MP3 audio from text and return the actual TTS engine used ("voicepeak" or "edge_tts").
-    Primary engine is VOICEPEAK (default: 'Japanese Female 2').
-    Automatically falls back to Edge-TTS ('ja-JP-NanamiNeural') if VOICEPEAK fails or is unavailable.
+    Generate MP3 audio from text and return the actual TTS engine used
+    ("aivisspeech", "voicepeak", or "edge_tts").
+    Default fallback chain: AivisSpeech -> VOICEPEAK -> Edge-TTS ('ja-JP-NanamiNeural').
     """
-    chosen_engine = engine
+    chosen_engine = (engine or DEFAULT_TTS_ENGINE).strip().lower()
     if voice and voice.startswith("ja-JP-"):
         chosen_engine = "edge_tts"
 
+    if chosen_engine == "aivisspeech":
+        try:
+            await generate_speech_aivisspeech(text, output_path)
+            return "aivisspeech"
+        except Exception as e:
+            print(f"  [!] AivisSpeech synthesis failed ({e}). Automatically falling back to VOICEPEAK ({voice or DEFAULT_VOICE})...")
+            chosen_engine = "voicepeak"
+
     if chosen_engine == "voicepeak":
         try:
-            await generate_speech_voicepeak(text, output_path, narrator=voice)
+            await generate_speech_voicepeak(text, output_path, narrator=voice or DEFAULT_VOICE)
             return "voicepeak"
         except Exception as e:
             print(f"  [!] VOICEPEAK synthesis failed ({e}). Automatically falling back to Edge-TTS ({FALLBACK_EDGE_VOICE})...")
@@ -1608,7 +1751,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Readout PoC: Web URL or PDF to Podcast Audio")
     parser.add_argument("target", nargs="?", default=DEFAULT_TEST_URL, help=f"Target URL or local PDF file path (default: {DEFAULT_TEST_URL})")
     parser.add_argument("--voice", default=DEFAULT_VOICE, help=f"Voice / Narrator name (default: {DEFAULT_VOICE})")
-    parser.add_argument("--engine", default=DEFAULT_TTS_ENGINE, choices=["voicepeak", "edge_tts"], help=f"TTS engine (default: {DEFAULT_TTS_ENGINE})")
+    parser.add_argument("--engine", default=DEFAULT_TTS_ENGINE, choices=["aivisspeech", "voicepeak", "edge_tts"], help=f"TTS engine (default: {DEFAULT_TTS_ENGINE})")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Gemini model (default: {DEFAULT_MODEL})")
     parser.add_argument("--max-pages", type=int, default=10, help="Max pages to crawl for web URLs (default: 10)")
     parser.add_argument("--output", default=str(BASE_DIR / "output" / "test_output.mp3"), help="Output MP3 path")

@@ -5,7 +5,7 @@ Implements:
   - 3 independent discovery tracks (Core, Discovery, Wild Card — Wild Card structurally isolated from user preference profile)
   - 7-axis weighted evaluation + slot-based selection (9 parts: Core×3, Discovery×3, Wild Card×3, not naive top-N, strict Chapters 1-6 quality filtering)
   - Independent 9-part, source-faithful calm Japanese audio narration script generation (no AI speculation/embellishment, no exaggeration, natural variable length, strict katakana reading)
-  - Incremental VOICEPEAK pre-synthesis (each part published to daily_YYYY-MM-DD.json as soon as its MP3 is ready, with tts_engine tracking)
+  - Incremental TTS pre-synthesis (AivisSpeech primary -> VOICEPEAK -> Edge-TTS fallback; each part published to daily_YYYY-MM-DD.json as soon as its MP3 is ready, with tts_engine tracking)
   - 14-day auto-cleanup of unadopted pre-synthesized MP3s (JSON, scripts, logs, history preserved permanently)
   - 5-level feedback learning loop updating Core-only preference summary
   - Zero-wait instant enqueue into Readout's main playback queue
@@ -1417,7 +1417,7 @@ async def run_daily_curation(
         record_skipped_urls(history, rejected, all_eval_by_url, today_str=base_day)
         save_history(history)
 
-        # Phase 5: Incremental VOICEPEAK TTS synthesis — publish each part immediately upon completion!
+        # Phase 5: Incremental TTS synthesis (AivisSpeech primary -> VOICEPEAK -> Edge-TTS) — publish each part immediately upon completion!
         if synthesize_audio:
             total_parts = len(parts)
             for idx, part in enumerate(parts):
@@ -1436,6 +1436,7 @@ async def run_daily_curation(
                         part["script_text"],
                         mp3_path,
                         voice=poc_pipeline.DEFAULT_VOICE,
+                        engine=poc_pipeline.DEFAULT_TTS_ENGINE,
                     )
                     dur = 0.0
                     try:
