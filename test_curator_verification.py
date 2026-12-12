@@ -6,7 +6,7 @@ Tests:
   2. 6-part slot-based selection (Core×2 / Discovery×2 / Wild Card×2, no duplicate URL/theme, no low-quality padding)
   3. Anti-overfitting guarantee (Wild Card prompt never receives preference profile)
   4. Mechanical paywall / 404 / short-body exclusion + academic abstract exception
-  5. Katakana acronym safety-net sanitizer & katakana rules in all script prompts
+  5. TTS sanitizer separation (natural English in default path vs VOICEPEAK-only katakanization) & script prompt rules
   6. VOICEPEAK per-chunk retry recovery (code 3221225477 / code 1) & tts_engine return
   7. 6-part curation structure + backward compatibility with legacy 3-part / part4_connections
   8. Zero-wait instant enqueue (with tts_engine propagation), 5-level feedback + memo, Matrix Note, and FastAPI endpoints
@@ -304,25 +304,36 @@ def test_paywall_and_verification_filters():
 
 
 def test_katakana_sanitizer_and_prompts():
-    print("[Test 5] Katakana acronym safety-net sanitizer & katakana rules in all prompts...")
-    sample = "最新のAIとLLMがROIやKPIを改善し、MITやRIETI、P&G、PANAS、HBRの知見も活かされる。"
+    print("[Test 5] TTS sanitizer separation & natural-English script prompt rules...")
+    sample = "**最新**のAIとLLM、API、GDP、SaaSがROIやKPIを改善し、MITやRIETI、P&G、PANAS、HBRの知見も活かされる。"
     sanitized = poc_pipeline.sanitize_script_for_tts(sample)
-    for expected in ("エーアイ", "エルエルエム", "アールオーアイ", "ケーピーアイ", "エムアイティー", "リエティ", "ピーアンドジー", "パナス", "エイチビーアール"):
-        assert expected in sanitized, f"Expected '{expected}' in sanitized text: {sanitized}"
-    for forbidden in ("AI", "LLM", "ROI", "KPI", "MIT", "RIETI", "P&G", "PANAS", "HBR"):
-        assert forbidden not in sanitized, f"Unexpected raw acronym '{forbidden}' remained: {sanitized}"
+    assert "**" not in sanitized, f"Markdown markers should be stripped: {sanitized}"
+    # Default sanitize_script_for_tts() keeps natural English acronyms (for AivisSpeech / Edge-TTS / display)
+    for kept in ("AI", "LLM", "API", "GDP", "SaaS", "ROI", "KPI", "MIT", "RIETI", "P&G", "PANAS", "HBR"):
+        assert kept in sanitized, f"Expected natural English '{kept}' to remain in sanitize_script_for_tts(): {sanitized}"
+    for not_converted in ("エーアイ", "エルエルエム", "エーピーアイ", "ジーディーピー", "サース"):
+        assert not_converted not in sanitized, f"Unexpected katakanization '{not_converted}' in sanitize_script_for_tts(): {sanitized}"
+
+    # VOICEPEAK-only helper katakanize_english_for_voicepeak() still converts acronyms with word-boundary protection
+    vp_katakana = poc_pipeline.katakanize_english_for_voicepeak(sanitized)
+    for expected in ("エーアイ", "エルエルエム", "エーピーアイ", "ジーディーピー", "サース", "アールオーアイ", "ケーピーアイ", "エムアイティー", "リエティ", "ピーアンドジー", "パナス", "エイチビーアール"):
+        assert expected in vp_katakana, f"Expected '{expected}' in VOICEPEAK katakana text: {vp_katakana}"
+    for forbidden in ("AI", "LLM", "API", "GDP", "SaaS", "ROI", "KPI", "MIT", "RIETI", "P&G", "PANAS", "HBR"):
+        assert forbidden not in vp_katakana, f"Unexpected raw acronym '{forbidden}' remained for VOICEPEAK: {vp_katakana}"
 
     # Ensure word boundary protection (do not corrupt substrings inside longer tokens)
-    safe_word = poc_pipeline.sanitize_script_for_tts("EMAIL と MAIN はそのまま")
+    safe_word = poc_pipeline.katakanize_english_for_voicepeak("EMAIL と MAIN はそのまま")
     assert "EMAIL" in safe_word and "MAIN" in safe_word, f"Word boundary broken: {safe_word}"
 
-    # Verify katakana instruction, faithful tone & no-exaggeration rules in Web/PDF rewrite prompts
+    # Verify forced-katakana instructions are removed while faithful tone & no-exaggeration rules remain in Web/PDF rewrite prompts
     for prompt_text in (poc_pipeline.PODCAST_REWRITE_PROMPT, poc_pipeline.PDF_REWRITE_PROMPT):
-        assert "カタカナ" in prompt_text
+        for removed in ("徹底カタカナ化", "アルファベット表記を本文に一切残さない", "AI → エーアイ", "英字はカタカナ"):
+            assert removed not in prompt_text, f"Legacy VOICEPEAK forced-katakana instruction remained: {removed}"
+        assert "無理にカタカナ化せず" in prompt_text
         assert "革新的な" in prompt_text and "画期的な" in prompt_text
         assert "追記しないでください" in prompt_text
 
-    # Verify Curator script prompt: 7-step & inflated char target removed, source-faithful & calm tone enforced
+    # Verify Curator script prompt: 7-step, inflated char target & forced-katakana removed, source-faithful & calm tone enforced
     sample_cand = {
         "title": "Why Organizations Misread Incentives",
         "source_name": "Knowledge at Wharton",
@@ -332,11 +343,21 @@ def test_katakana_sanitizer_and_prompts():
         "content": "Empirical study body text about organizational incentives." * 20,
     }
     script_prompt = curator_engine.build_part_script_prompt("core", sample_cand)
-    for forbidden in ("7ステップ", "2,800〜4,200字", "さらに考えたい問い", "AIによる構造的分析"):
-        assert forbidden not in script_prompt, f"Legacy inflated instruction remained: {forbidden}"
-    for required in (
-        "カタカナ",
+    for forbidden in (
+        "7ステップ",
+        "2,800〜4,200字",
+        "さらに考えたい問い",
+        "AIによる構造的分析",
+        "徹底カタカナ化",
+        "アルファベットを本文に一切残さない",
         "媒体名カタカナ",
+        "AI → エーアイ",
+        "音声合成（VOICEPEAK）向け",
+    ):
+        assert forbidden not in script_prompt, f"Legacy instruction remained: {forbidden}"
+    for required in (
+        "無理にカタカナ化せず",
+        "媒体名",
         "日本語タイトル",
         "革新的な",
         "画期的な",
@@ -395,7 +416,7 @@ def test_voicepeak_chunk_retry_and_engine_return():
             patch("poc_pipeline.subprocess.run", side_effect=fake_subprocess_run),
         ):
             used_engine = asyncio.run(
-                poc_pipeline.generate_speech_async("これはリトライ検証用のテスト原稿です。", out_mp3)
+                poc_pipeline.generate_speech_async("これはリトライ検証用のテスト原稿です。", out_mp3, engine="voicepeak")
             )
             assert used_engine == "voicepeak", f"Expected 'voicepeak', got '{used_engine}'"
             assert len(vp_calls) == 3, f"Expected 3 attempts (2 failures + 1 success), got {len(vp_calls)}"
@@ -977,9 +998,9 @@ def test_append_set_manual_extra_run():
                     "estimated_minutes": 5,
                 }
 
-            async def fake_tts(text, out_mp3, voice=None):
+            async def fake_tts(text, out_mp3, voice=None, engine=None):
                 Path(out_mp3).write_bytes(b"ID3" + b"\x00" * 1024)
-                return "voicepeak"
+                return engine or "aivisspeech"
 
             with (
                 patch.object(curator_sources, "collect_and_verify_candidates", side_effect=fake_collect),

@@ -82,16 +82,15 @@ PODCAST_REWRITE_PROMPT = """\
 【重要なリライト要件】
 1. **冒頭・結びの無駄な挨拶の完全排除**:
    - 「こんにちは」「〇〇の時間です」「今日も良い一日を」「良いランを」といったラジオ風・ポッドキャスト風の前置き挨拶や結びの掛け声は【一切出力しないでください】。
-   - 冒頭は必ず「{site_name}、『{title}』。」というシンプルな宣言から始めて、即座に本文の解説へ入ってください（媒体名やタイトルに含まれる英単語も、自然な日本語カタカナ読みに変換して書いてください）。
+   - 冒頭は必ず「{site_name}、『{title}』。」というシンプルな宣言から始めて、即座に本文の解説へ入ってください。
    - 結びも応援や挨拶は入れず、記事のまとめ・結論で潔く終了してください。
 2. **耳心地の良さとリズム感**:
    - 1文を短くし、テンポよく心地よい話し言葉（「です・ます」調）で執筆してください。
    - 移動中や環境音の中でも理解できるよう、複雑な複文や難解な漢語は避け、平易な表現に言い換えてください。
-3. **翻訳・口語化と英単語の徹底カタカナ化（最重要）**:
+3. **翻訳・口語化と自然な日本語表記**:
    - 英語記事の場合は直訳を排し、自然な日本語のナレーションとして表現してください。
    - 専門用語が出るときは、簡単な補足や例えを交えて耳で理解できるようにしてください。
-   - **音声合成エンジンがアルファベットをたどたどしく読むのを防ぐため、本文中の英単語・アルファベット略語・英語の媒体名・企業名・人名・専門用語は、すべて耳で聴いて自然な日本語カタカナ読みに変換して出力し、アルファベット表記を本文に一切残さないでください。**
-   - 変換例: AI → エーアイ、ROI → アールオーアイ、KPI → ケーピーアイ、LLM → エルエルエム、MIT → エムアイティー、Harvard Business Review → ハーバード・ビジネス・レビュー、Works in Progress → ワークス・イン・プログレス、Nature → ネイチャー、P&G → ピーアンドジー、PANAS → パナス、Deep Dive → ディープダイブ。
+   - 一般的な英単語・英字略語・固有名詞（AI、API、GDP、SaaS、ROI、KPI、MIT など）や英語の媒体名・企業名・人名は、無理にカタカナ化せず、日本語の文章として自然な表記（そのままの英語・略語表記や一般的に定着した表記）で書いてください。
    - **年号・数値は `2024年`・`149ページ`・`30%` のように半角アラビア数字で表記し、`二〇二四年`・`一九九八年` のような漢数字表記は使わないでください**（音声合成時に自動で自然な読みへ変換されます）。
 4. **ノイズの完全除去**:
    - URL、目次、参考文献、コードブロック、複雑な表、注釈番号などは完全に除外してください。
@@ -102,7 +101,7 @@ PODCAST_REWRITE_PROMPT = """\
    - 元記事に書かれている内容（問い・主張・根拠・データ・具体例・結論）のみを忠実に伝え、元記事にない AI 独自の解釈・意見・反論・教訓・当たり前の補足は一切追記しないでください。
    - 「ここで革新的なことは」「画期的な」「パラダイムシフト」「驚くべきことに」「劇的な」「ゲームチェンジャー」「衝撃的な」などの大げさな誇張・煽り表現は禁止し、元記事の論調を尊重した落ち着いた語り口にしてください。
 7. **構成**:
-   - 冒頭: 「{site_name}、『{title}』。」（英字はカタカナ化）から即座に本文の核心・背景へ導入。
+   - 冒頭: 「{site_name}、『{title}』。」から即座に本文の核心・背景へ導入。
    - 本文: 元記事の要点・根拠・具体例を分かりやすくロジカルに翻訳・口語化。
    - 結び: 元記事の要点・結論の要約でシンプルに終了。
 
@@ -125,7 +124,7 @@ PDF_REWRITE_PROMPT = """\
 1. **タイトルの特定と構成**:
    - ドキュメント全体から最も適切で簡潔なタイトル（原題、論文名、または日本語訳タイトル）を特定してください。
    - 出力の1行目は必ず「TITLE: {特定したタイトル}」としてください。
-   - 2行目以降のナレーション原稿（本文）は、必ず「{特定したタイトル}についての解説。」というシンプルな宣言から始めて、即座に本文の解説に入ってください（2行目以降のタイトル読み上げに含まれる英単語も自然な日本語カタカナ読みに変換してください）。
+   - 2行目以降のナレーション原稿（本文）は、必ず「{特定したタイトル}についての解説。」というシンプルな宣言から始めて、即座に本文の解説に入ってください。
 2. **冒頭・結びの無駄な挨拶の完全排除**:
    - 「こんにちは」「〇〇の時間です」「今日も良い一日を」「リスナーの皆さん」といったラジオ風・ポッドキャスト風の前置き挨拶や結びの掛け声は【一切出力しないでください】。
    - 結びも応援や挨拶は入れず、ドキュメントの核心・結論のまとめで潔く終了してください。
@@ -135,11 +134,10 @@ PDF_REWRITE_PROMPT = """\
 4. **構造・2段組のシームレス結合**:
    - 2段組（2-column layout）やページ跨ぎの文章を、文脈や論理の途切れがないようにシームレスに結合して読んでください。
    - 複雑な数式や図表の数値羅列は避け、その意味や導かれる結論を言葉で分かりやすく噛み砕いて説明してください。
-5. **耳心地の良さ・翻訳・英単語の徹底カタカナ化（最重要）**:
+5. **耳心地の良さ・翻訳・自然な日本語表記**:
    - 英文・和文問わず、耳で聴きやすい自然な日本語ナレーション（「です・ます」調）にリライトしてください（英語論文等の場合は自然な日本語翻訳）。
    - 1文を短くし、テンポよく心地よい話し言葉にしてください。難解な専門用語が出るときは平易な補足や言い換えを交えてください。
-   - **音声合成エンジンがアルファベットをたどたどしく読むのを防ぐため、2行目以降のナレーション本文中の英単語・アルファベット略語・英語の媒体名・企業名・人名・専門用語は、すべて耳で聴いて自然な日本語カタカナ読みに変換して出力し、アルファベット表記を本文に一切残さないでください。**
-   - 変換例: AI → エーアイ、ROI → アールオーアイ、KPI → ケーピーアイ、LLM → エルエルエム、MIT → エムアイティー、Harvard Business Review → ハーバード・ビジネス・レビュー、Works in Progress → ワークス・イン・プログレス、Nature → ネイチャー、P&G → ピーアンドジー、PANAS → パナス、Deep Dive → ディープダイブ。
+   - 一般的な英単語・英字略語・固有名詞（AI、API、GDP、SaaS、ROI、KPI、MIT など）や英語の媒体名・企業名・人名は、無理にカタカナ化せず、日本語の文章として自然な表記（そのままの英語・略語表記や一般的に定着した表記）で書いてください。
    - **年号・数値は `2024年`・`149ページ`・`30%` のように半角アラビア数字で表記し、`二〇二四年`・`一九九八年` のような漢数字表記は使わないでください**（音声合成時に自動で自然な読みへ変換されます）。
 6. **元資料への忠実性と落ち着いたトーン（厳守）**:
    - ドキュメントに記載されている内容（問い・手法・主張・根拠・データ・結論）のみを忠実に伝え、資料にない AI 独自の解釈・意見・反論・教訓は一切追記しないでください。
@@ -147,10 +145,19 @@ PDF_REWRITE_PROMPT = """\
 
 【出力形式】
 TITLE: {特定したタイトル}
-{特定したタイトル（英字はカタカナ読み）}についての解説。{ここから本文のナレーション原稿...}
+{特定したタイトル}についての解説。{ここから本文のナレーション原稿...}
 """
 
-# Safety-net katakana pronunciation map for common English acronyms / terms before TTS
+def sanitize_script_for_tts(text: str) -> str:
+    """Strip markdown markers/symbols and normalize whitespace for clean TTS input (preserves English acronyms)."""
+    text = re.sub(r'[*_#`~]', '', text or '')
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
+
+
+# --- VOICEPEAK-only TTS Preprocessing (Acronym Katakanization & Number-to-Kanji; display script stays natural) ---
+
+# Safety-net katakana pronunciation map for common English acronyms / terms (VOICEPEAK fallback only)
 TTS_ACRONYM_KATAKANA_MAP: dict[str, str] = {
     "ESOMAR": "エソマー",
     "RIETI": "リエティ",
@@ -206,13 +213,12 @@ _TTS_ACRONYM_PATTERNS: list[tuple[re.Pattern, str]] = [
 ]
 
 
-def sanitize_script_for_tts(text: str) -> str:
-    """Strip markdown markers/symbols and apply safety-net katakana conversion for common English acronyms."""
-    text = re.sub(r'[*_#`~]', '', text or '')
+def katakanize_english_for_voicepeak(text: str) -> str:
+    """Apply safety-net katakana conversion for common English acronyms (VOICEPEAK-only)."""
+    result = text or ""
     for pattern, reading in _TTS_ACRONYM_PATTERNS:
-        text = pattern.sub(reading, text)
-    text = re.sub(r'\n{3,}', '\n\n', text)
-    return text.strip()
+        result = pattern.sub(reading, result)
+    return result
 
 
 # --- VOICEPEAK TTS Number-to-Kanji Normalization (TTS-only; display script stays Arabic) ---
@@ -1386,8 +1392,8 @@ def _synthesize_aivisspeech_sync(
     """
     Synchronous worker to synthesize Japanese speech via local AivisSpeech-Engine HTTP API
     (VOICEVOX-compatible /audio_query + /synthesis) and convert/concat WAV to 192kbps MP3 via ffmpeg.
-    Applies sanitize_script_for_tts() only — intentionally skips VOICEPEAK-only normalize_numbers_for_tts()
-    so AivisSpeech uses its native contextual reading for dates/numbers.
+    Applies sanitize_script_for_tts() only — intentionally skips VOICEPEAK-only katakanize_english_for_voicepeak()
+    and normalize_numbers_for_tts() so AivisSpeech uses its native contextual reading for English acronyms and dates/numbers.
     """
     target_speaker = AIVISSPEECH_SPEAKER_ID if speaker_id is None else int(speaker_id)
     base_url = AIVISSPEECH_URL.rstrip("/")
@@ -1493,8 +1499,11 @@ def _synthesize_voicepeak_sync(text: str, output_mp3_path: Path, narrator: str =
     work_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        # TTS-only number-to-kanji normalization (display script remains Arabic numerals)
-        tts_text = normalize_numbers_for_tts(text)
+        # VOICEPEAK-only TTS preprocessing: sanitize -> acronym katakanization -> number-to-kanji normalization
+        # (display script remains natural English acronyms and Arabic numerals)
+        tts_text = normalize_numbers_for_tts(
+            katakanize_english_for_voicepeak(sanitize_script_for_tts(text))
+        )
         chunks = split_text_for_voicepeak(tts_text, max_chars=120)
         if not chunks:
             raise ValueError("No text provided for speech synthesis.")

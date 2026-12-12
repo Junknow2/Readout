@@ -3,10 +3,12 @@
 Unit tests for AivisSpeech TTS integration in Readout (poc_pipeline.py).
 Verifies:
   1. Default configuration & morioki (Normal) preset values
-  2. sanitize_script_for_tts() is applied while VOICEPEAK-only normalize_numbers_for_tts() is NOT applied
-  3. /audio_query -> preset scale overrides -> /synthesis -> ffmpeg WAV-to-MP3 flow
-  4. Per-chunk retry on transient HTTP errors
-  5. Fallback chain: aivisspeech -> voicepeak -> edge_tts
+  2. sanitize_script_for_tts() is applied (preserving English acronyms like AI/API/GDP) while VOICEPEAK-only
+     katakanize_english_for_voicepeak() and normalize_numbers_for_tts() are NOT applied to AivisSpeech
+  3. VOICEPEAK fallback path applies katakanize_english_for_voicepeak() and normalize_numbers_for_tts()
+  4. /audio_query -> preset scale overrides -> /synthesis -> ffmpeg WAV-to-MP3 flow
+  5. Per-chunk retry on transient HTTP errors
+  6. Fallback chain: aivisspeech -> voicepeak -> edge_tts
 """
 
 import asyncio
@@ -77,6 +79,11 @@ class TestAivisSpeechTTS(unittest.TestCase):
                 patch.object(poc_pipeline, "_convert_wavs_to_mp3", side_effect=fake_convert),
                 patch.object(
                     poc_pipeline,
+                    "katakanize_english_for_voicepeak",
+                    side_effect=AssertionError("katakanize_english_for_voicepeak must NOT be called for AivisSpeech"),
+                ),
+                patch.object(
+                    poc_pipeline,
                     "normalize_numbers_for_tts",
                     side_effect=AssertionError("normalize_numbers_for_tts must NOT be called for AivisSpeech"),
                 ),
@@ -90,9 +97,10 @@ class TestAivisSpeechTTS(unittest.TestCase):
             self.assertEqual(q_params["speaker"], poc_pipeline.AIVISSPEECH_SPEAKER_ID)
 
             sent_text = q_params["text"]
-            # Markdown stripped & acronym converted by sanitize_script_for_tts
+            # Markdown stripped by sanitize_script_for_tts while English acronyms stay natural
             self.assertNotIn("**", sent_text)
-            self.assertIn("エーアイ", sent_text)
+            self.assertIn("AI", sent_text)
+            self.assertNotIn("エーアイ", sent_text)
             # VOICEPEAK number/jubun normalization was NOT applied
             self.assertIn("4月1日", sent_text)
             self.assertIn("十分な成果", sent_text)
@@ -217,6 +225,48 @@ class TestAivisSpeechTTS(unittest.TestCase):
             m_aivis.assert_not_awaited()
             m_vp.assert_not_awaited()
             m_edge.assert_awaited_once()
+
+    def test_voicepeak_path_applies_katakanize_and_number_normalization(self):
+        sample = "**AI**とAPIやGDPの動向は2024年に十分な成果を示した。"
+        captured_chunks = []
+
+        def fake_subprocess_run(cmd, capture_output=True, text=True, check=False):
+            txt_idx = cmd.index("-t") + 1
+            out_idx = cmd.index("-o") + 1
+            captured_chunks.append(Path(cmd[txt_idx]).read_text(encoding="utf-8"))
+            Path(cmd[out_idx]).write_bytes(_make_dummy_wav_bytes())
+            res = MagicMock()
+            res.returncode = 0
+            res.stdout = ""
+            res.stderr = ""
+            return res
+
+        def fake_convert(wav_files, output_mp3_path, work_dir):
+            output_mp3_path.write_bytes(b"ID3" + b"\x00" * 64)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_vp = Path(tmpdir) / "voicepeak.exe"
+            fake_vp.write_bytes(b"fake")
+            out_mp3 = Path(tmpdir) / "vp_out.mp3"
+            with (
+                patch.object(poc_pipeline, "VOICEPEAK_PATH", fake_vp),
+                patch.object(poc_pipeline, "VOICEPEAK_CHUNK_COOLDOWN_SEC", 0.0),
+                patch.object(poc_pipeline.subprocess, "run", side_effect=fake_subprocess_run),
+                patch.object(poc_pipeline, "_convert_wavs_to_mp3", side_effect=fake_convert),
+            ):
+                poc_pipeline._synthesize_voicepeak_sync(sample, out_mp3)
+
+            self.assertTrue(out_mp3.exists())
+            joined = "".join(captured_chunks)
+            self.assertNotIn("**", joined)
+            self.assertIn("エーアイ", joined)
+            self.assertIn("エーピーアイ", joined)
+            self.assertIn("ジーディーピー", joined)
+            self.assertIn("二千二十四年", joined)
+            self.assertIn("じゅうぶんな成果", joined)
+            self.assertNotIn("AI", joined)
+            self.assertNotIn("API", joined)
+            self.assertNotIn("GDP", joined)
 
 
 if __name__ == "__main__":

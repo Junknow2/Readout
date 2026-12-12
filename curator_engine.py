@@ -4,7 +4,7 @@ Readout - Personal Knowledge Curator Engine
 Implements:
   - 3 independent discovery tracks (Core, Discovery, Wild Card — Wild Card structurally isolated from user preference profile)
   - 7-axis weighted evaluation + slot-based selection (9 parts: Core×3, Discovery×3, Wild Card×3, not naive top-N, strict Chapters 1-6 quality filtering)
-  - Independent 9-part, source-faithful calm Japanese audio narration script generation (no AI speculation/embellishment, no exaggeration, natural variable length, strict katakana reading)
+  - Independent 9-part, source-faithful calm Japanese audio narration script generation (no AI speculation/embellishment, no exaggeration, natural variable length, natural Japanese notation)
   - Incremental TTS pre-synthesis (AivisSpeech primary -> VOICEPEAK -> Edge-TTS fallback; each part published to daily_YYYY-MM-DD.json as soon as its MP3 is ready, with tts_engine tracking)
   - 14-day auto-cleanup of unadopted pre-synthesized MP3s (JSON, scripts, logs, history preserved permanently)
   - 5-level feedback learning loop updating Core-only preference summary
@@ -990,12 +990,11 @@ def build_part_script_prompt(
    - 目安として、元記事の要点・具体例・根拠を落とさず簡潔にまとめるため、通常 1,200〜2,800 字（音声で約 4〜8 分）程度になりますが、元記事が長大な論考なら長め、簡潔な記事なら短めに自然に伸縮させてください。
 4. **冒頭と結びの形式**:
    - ラジオ風の挨拶（「こんにちは」「おはようございます」「今日も良い一日を」「〇〇の時間です」等）は一切入れないでください。
-   - 冒頭は必ず「{{媒体名カタカナ}}、『{{日本語タイトル}}』。」というシンプルな宣言から始め、即座に元記事の内容へ入ってください。
+   - 冒頭は必ず「{{媒体名}}、『{{日本語タイトル}}』。」というシンプルな宣言から始め、即座に元記事の内容へ入ってください。
    - 結びも応援やAI独自の問いかけは入れず、元記事の結論・まとめで静かに終えてください。
-5. **音声合成（VOICEPEAK）向けフォーマットと徹底カタカナ化（最重要）**:
+5. **音声合成向けフォーマットと自然な日本語表記**:
    - 表、図、URL、Markdown記号（#、*、-、・、`、~、|）、箇条書き記号は一切出力しないでください。句読点と自然な改行のみのプレーンテキストにしてください。
-   - 音声合成エンジンがアルファベット表記をたどたどしく読むのを防ぐため、`script_text` 本文中の英単語・アルファベット略語・英語の媒体名・企業名・人名・専門用語は、**すべて耳で聴いて自然な日本語カタカナ読みに変換して出力し、アルファベットを本文に一切残さないでください**。
-     - 変換例: AI → エーアイ、ROI → アールオーアイ、KPI → ケーピーアイ、LLM → エルエルエム、MIT → エムアイティー、Harvard Business Review → ハーバード・ビジネス・レビュー、Works in Progress → ワークス・イン・プログレス、Nature → ネイチャー、P&G → ピーアンドジー、PANAS → パナス、Deep Dive → ディープダイブ。
+   - 一般的な英単語・英字略語・固有名詞（AI、API、GDP、SaaS、ROI、KPI、MIT など）や英語の媒体名・企業名・人名は、無理にカタカナ化せず、日本語の文章として自然な表記（そのままの英語・略語表記や一般的に定着した表記）で書いてください。
    - **年号・数値は `2024年`・`149ページ`・`30%` のように半角アラビア数字で表記し、`二〇二四年`・`一九九八年` のような漢数字表記は使わないでください**（音声合成時に自動で自然な読みへ変換されます）。
 6. {access_note}
 
@@ -1005,7 +1004,7 @@ def build_part_script_prompt(
 {{
   "title_ja": "元記事の内容を正確に表す簡潔な日本語タイトル（30〜50字）",
   "why_selected": "この記事が扱う問いと要点を端的に示す紹介文（80〜140字・誇張表現なし）",
-  "script_text": "「媒体名カタカナ、『日本語タイトル』。」から始まる元記事忠実なプレーンテキスト音声原稿..."
+  "script_text": "「媒体名、『日本語タイトル』。」から始まる元記事忠実なプレーンテキスト音声原稿..."
 }}
 
 【記事メタデータ】
