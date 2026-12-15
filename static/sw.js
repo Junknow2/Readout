@@ -1,4 +1,5 @@
-const CACHE_NAME = 'readout-v14';
+const CACHE_NAME = 'readout-v15';
+const inFlightAudioCaches = new Set();
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -51,10 +52,19 @@ async function handleAudioRangeRequest(request, cache) {
     const arrayBuffer = await cachedResponse.arrayBuffer();
     const totalBytes = arrayBuffer.byteLength;
     const parts = rangeHeader.replace(/bytes=/, '').split('-');
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : totalBytes - 1;
+    let start;
+    let end;
+    if (parts[0] === '' && parts[1]) {
+      // Suffix byte range (e.g. bytes=-500)
+      const suffixLen = parseInt(parts[1], 10);
+      start = Math.max(0, totalBytes - suffixLen);
+      end = totalBytes - 1;
+    } else {
+      start = parseInt(parts[0], 10);
+      end = parts[1] ? Math.min(parseInt(parts[1], 10), totalBytes - 1) : totalBytes - 1;
+    }
 
-    if (start >= totalBytes || end >= totalBytes) {
+    if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= totalBytes || end < start) {
       return new Response('', {
         status: 416,
         statusText: 'Requested Range Not Satisfiable',
@@ -168,22 +178,30 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'CACHE_AUDIO') {
     const audioUrl = event.data.url;
+    if (!audioUrl || inFlightAudioCaches.has(audioUrl)) return;
+    inFlightAudioCaches.add(audioUrl);
     caches.open(CACHE_NAME).then(async (cache) => {
-      const match = await cache.match(audioUrl);
-      if (!match) {
-        console.log('[SW] Pre-caching audio:', audioUrl);
-        try {
-          const resp = await fetch(audioUrl);
-          if (resp.ok) {
-            await cache.put(audioUrl, resp);
-            // Notify client that caching succeeded
-            if (event.source) {
-              event.source.postMessage({ type: 'AUDIO_CACHED', url: audioUrl });
-            }
+      try {
+        const match = await cache.match(audioUrl);
+        if (match) {
+          if (event.source) {
+            event.source.postMessage({ type: 'AUDIO_CACHED', url: audioUrl });
           }
-        } catch (err) {
-          console.warn('[SW] Failed to pre-cache audio:', audioUrl, err);
+          return;
         }
+        console.log('[SW] Pre-caching audio:', audioUrl);
+        const resp = await fetch(audioUrl);
+        if (resp.ok) {
+          await cache.put(audioUrl, resp);
+          // Notify client that caching succeeded
+          if (event.source) {
+            event.source.postMessage({ type: 'AUDIO_CACHED', url: audioUrl });
+          }
+        }
+      } catch (err) {
+        console.warn('[SW] Failed to pre-cache audio:', audioUrl, err);
+      } finally {
+        inFlightAudioCaches.delete(audioUrl);
       }
     });
   }

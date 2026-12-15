@@ -13,6 +13,16 @@
   let isPlaying = false;
   let isPlayingTransitionChime = false;
   let pendingNextTrackId = null;
+  let userPaused = false;
+  let lastPositionStateSyncAt = 0;
+  let playAttemptSeq = 0;
+  let stallRecoveryTimer = null;
+  let stallRecoveryCount = 0;
+  let mediaSessionHandlersBound = false;
+  const CACHE_NAME = 'readout-v15';
+  const MEDIA_SESSION_POS_THROTTLE_MS = 1000;
+  const STALL_RECOVERY_DELAY_MS = 6000;
+  const MAX_STALL_RECOVERIES_PER_TRACK = 3;
   const autoMarkingListenedIds = new Set();
   const PENDING_LISTENED_STORAGE_KEY = 'readout_pending_listened_ids';
   const pendingListenedIds = loadPendingListenedIds();
@@ -250,6 +260,7 @@
   window.addEventListener('offline', updateNetworkStatus);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
+      syncPlaybackUIWithAudio();
       flushPendingListened({ minIntervalMs: 1500 }).then((res) => {
         if (res && res.syncedCount > 0) {
           fetchQueue({ skipFlush: true });
@@ -344,21 +355,67 @@
   // -------------------------------------------------------------
   // Cache Verification & Auto Pre-caching
   // -------------------------------------------------------------
+  function requestAudioCache(audioUrl) {
+    if (!audioUrl || !navigator.onLine || cachedAudioUrls.has(audioUrl)) return;
+    if (!('serviceWorker' in navigator)) return;
+    const msg = { type: 'CACHE_AUDIO', url: audioUrl };
+    if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage(msg);
+    } else if (navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready.then((reg) => {
+        if (reg && reg.active) {
+          reg.active.postMessage(msg);
+        }
+      }).catch(() => {});
+    }
+  }
+
+  async function precacheUpcomingAudio(startIndex = currentIndex, lookaheadCount = 2) {
+    if (!('caches' in window) || startIndex < 0 || queue.length === 0) return;
+    try {
+      const targetUrls = [];
+      let collected = 0;
+      const maxTargets = 1 + Math.max(0, lookaheadCount);
+      for (let i = startIndex; i < queue.length && collected < maxTargets; i++) {
+        const item = queue[i];
+        if (
+          item &&
+          isItemPlayable(item) &&
+          item.audio_filename &&
+          !pendingListenedIds.has(item.id)
+        ) {
+          targetUrls.push(`/audio/${item.audio_filename}`);
+          collected += 1;
+        }
+      }
+      if (targetUrls.length === 0) return;
+
+      const cache = await caches.open(CACHE_NAME);
+      for (const audioUrl of targetUrls) {
+        const match = await cache.match(audioUrl);
+        if (match) {
+          cachedAudioUrls.add(audioUrl);
+        } else {
+          requestAudioCache(audioUrl);
+        }
+      }
+    } catch (e) {
+      console.warn('Upcoming audio precache error:', e);
+    }
+  }
+
   async function checkOfflineCache() {
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('readout-v14');
+      const cache = await caches.open(CACHE_NAME);
       for (const item of queue) {
         if (item.has_audio !== false && !item.audio_deleted && item.status === 'ready' && item.audio_filename) {
           const audioUrl = `/audio/${item.audio_filename}`;
           const match = await cache.match(audioUrl);
           if (match) {
             cachedAudioUrls.add(audioUrl);
-          } else if (navigator.onLine && navigator.serviceWorker && navigator.serviceWorker.controller) {
-            navigator.serviceWorker.controller.postMessage({
-              type: 'CACHE_AUDIO',
-              url: audioUrl
-            });
+          } else {
+            requestAudioCache(audioUrl);
           }
         }
       }
@@ -504,6 +561,9 @@
 
     let nextTrackIdToPlay = null;
     if (currentTrackId === itemId) {
+      userPaused = true;
+      playAttemptSeq += 1;
+      clearStallRecoveryState(true);
       audio.pause();
       isPlaying = false;
       updatePlayPauseUI();
@@ -604,6 +664,9 @@
       await fetch(`/api/queue/${itemId}`, { method: 'DELETE' });
       showToast('アイテムを削除しました');
       if (currentTrackId === itemId) {
+        userPaused = true;
+        playAttemptSeq += 1;
+        clearStallRecoveryState(true);
         audio.pause();
         isPlaying = false;
         updatePlayPauseUI();
@@ -616,7 +679,7 @@
   }
 
   // -------------------------------------------------------------
-  // Audio Player Management
+  // Audio Player Management & Background Playback Stability
   // -------------------------------------------------------------
   function isItemPlayable(item) {
     if (!item) return false;
@@ -624,7 +687,169 @@
     return item.status === 'ready' || item.status === 'listened';
   }
 
-  function loadTrack(index, autoPlay = true) {
+  function clearStallRecoveryState(resetCount = false) {
+    if (stallRecoveryTimer) {
+      clearTimeout(stallRecoveryTimer);
+      stallRecoveryTimer = null;
+    }
+    if (resetCount) {
+      stallRecoveryCount = 0;
+    }
+  }
+
+  function syncPlaybackUIWithAudio() {
+    const actuallyPlaying = !!(audio.src && !audio.paused && !audio.ended);
+    if (isPlaying !== actuallyPlaying) {
+      isPlaying = actuallyPlaying;
+      updatePlayPauseUI();
+    }
+    if (actuallyPlaying) {
+      syncMediaSessionPlaybackState('playing');
+      syncMediaSessionPositionState(true);
+    } else if (currentTrackId && audio.src) {
+      syncMediaSessionPlaybackState(audio.ended ? 'none' : 'paused');
+      syncMediaSessionPositionState(true);
+    } else {
+      syncMediaSessionPlaybackState('none');
+    }
+  }
+
+  function safePlayAudio(reason = 'play', options = {}) {
+    const {
+      maxRetries = 2,
+      retryDelayMs = 600,
+      allowRetryOnNotAllowed = false,
+      attempt = 0,
+      seq = ++playAttemptSeq,
+    } = options;
+
+    if (userPaused || !audio.src || seq !== playAttemptSeq) {
+      return Promise.resolve(false);
+    }
+
+    const playPromise = audio.play();
+    if (!playPromise || typeof playPromise.then !== 'function') {
+      isPlaying = true;
+      updatePlayPauseUI();
+      syncMediaSessionPlaybackState('playing');
+      return Promise.resolve(true);
+    }
+
+    return playPromise.then(() => {
+      if (seq !== playAttemptSeq) return false;
+      isPlaying = true;
+      updatePlayPauseUI();
+      syncMediaSessionPlaybackState('playing');
+      syncMediaSessionPositionState(true);
+      return true;
+    }).catch((err) => {
+      if (seq !== playAttemptSeq) return false;
+      const errName = err && err.name ? err.name : '';
+      const isNotAllowed = errName === 'NotAllowedError';
+      const canRetry =
+        attempt < maxRetries &&
+        !userPaused &&
+        !audio.ended &&
+        !!audio.src &&
+        (!isNotAllowed || allowRetryOnNotAllowed);
+
+      if (canRetry) {
+        const delay = retryDelayMs * (attempt + 1);
+        console.warn(`[App] audio.play() failed (${reason}, attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${delay}ms:`, err);
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            if (seq !== playAttemptSeq || userPaused || audio.ended || !audio.src) {
+              resolve(false);
+              return;
+            }
+            resolve(
+              safePlayAudio(reason, {
+                maxRetries,
+                retryDelayMs,
+                allowRetryOnNotAllowed,
+                attempt: attempt + 1,
+                seq,
+              })
+            );
+          }, delay);
+        });
+      }
+
+      console.warn(`[App] audio.play() failed (${reason}):`, err);
+      isPlaying = false;
+      updatePlayPauseUI();
+      syncMediaSessionPlaybackState(currentTrackId && audio.src ? 'paused' : 'none');
+      return false;
+    });
+  }
+
+  function scheduleStallRecovery(triggerEvent) {
+    if (
+      userPaused ||
+      audio.paused ||
+      audio.ended ||
+      isPlayingTransitionChime ||
+      !currentTrackId ||
+      !audio.src
+    ) {
+      return;
+    }
+    if (stallRecoveryTimer) return;
+    if (stallRecoveryCount >= MAX_STALL_RECOVERIES_PER_TRACK) {
+      console.warn(`[App] Stall recovery limit (${MAX_STALL_RECOVERIES_PER_TRACK}) reached for track ${currentTrackId}`);
+      return;
+    }
+
+    const trackedId = currentTrackId;
+    stallRecoveryTimer = setTimeout(() => {
+      stallRecoveryTimer = null;
+      if (
+        userPaused ||
+        audio.ended ||
+        isPlayingTransitionChime ||
+        currentTrackId !== trackedId ||
+        !audio.src
+      ) {
+        return;
+      }
+      // If playback already resumed and has sufficient buffered data, skip recovery
+      if (!audio.paused && audio.readyState >= 3) {
+        return;
+      }
+
+      stallRecoveryCount += 1;
+      const resumeTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const targetRate = speeds[currentSpeedIdx] || 1.0;
+      console.warn(
+        `[App] Attempting playback recovery #${stallRecoveryCount}/${MAX_STALL_RECOVERIES_PER_TRACK} after '${triggerEvent}' at ${resumeTime.toFixed(1)}s`
+      );
+
+      if (audio.readyState < 2 || audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+        const currentSrc = audio.src;
+        const onMetadataRestored = () => {
+          audio.removeEventListener('loadedmetadata', onMetadataRestored);
+          if (currentTrackId !== trackedId || userPaused) return;
+          if (resumeTime > 0 && Number.isFinite(audio.duration) && resumeTime < audio.duration) {
+            try {
+              audio.currentTime = resumeTime;
+            } catch (e) {
+              console.warn('[App] Failed to restore resumeTime:', e);
+            }
+          }
+          audio.playbackRate = targetRate;
+          safePlayAudio('stall-reload', { maxRetries: 1, retryDelayMs: 600, allowRetryOnNotAllowed: true });
+        };
+        audio.addEventListener('loadedmetadata', onMetadataRestored);
+        audio.src = currentSrc;
+        audio.load();
+      } else {
+        audio.playbackRate = targetRate;
+        safePlayAudio('stall-resume', { maxRetries: 1, retryDelayMs: 600, allowRetryOnNotAllowed: true });
+      }
+    }, STALL_RECOVERY_DELAY_MS);
+  }
+
+  function loadTrack(index, autoPlay = true, options = {}) {
     if (index < 0 || index >= queue.length) return;
     const item = queue[index];
     if (!isItemPlayable(item)) {
@@ -636,6 +861,9 @@
       return;
     }
 
+    const fromBackgroundTransition = !!options.fromBackgroundTransition;
+    clearStallRecoveryState(true);
+    playAttemptSeq += 1;
     isPlayingTransitionChime = false;
     pendingNextTrackId = null;
     currentIndex = index;
@@ -648,27 +876,33 @@
     playerTitle.textContent = item.title;
     playerSummary.textContent = item.summary || 'サマリーなし';
     trackStatusTag.textContent = `TRACK ${currentIndex + 1}/${queue.length}`;
+    timeCurrent.textContent = '0:00';
     timeDuration.textContent = formatTime(item.audio_duration_sec || 0);
+    progressFill.style.width = '0%';
 
     updateMediaSession(item);
     renderQueue();
+    precacheUpcomingAudio(index, 2);
 
     if (autoPlay) {
-      audio.play().then(() => {
-        isPlaying = true;
-        updatePlayPauseUI();
-      }).catch(err => {
-        console.warn('AutoPlay blocked:', err);
-        isPlaying = false;
-        updatePlayPauseUI();
+      userPaused = false;
+      safePlayAudio(fromBackgroundTransition ? 'bg-transition' : 'loadTrack', {
+        maxRetries: fromBackgroundTransition ? 3 : 2,
+        retryDelayMs: 500,
+        allowRetryOnNotAllowed: fromBackgroundTransition,
       });
     } else {
+      userPaused = true;
       isPlaying = false;
       updatePlayPauseUI();
+      syncMediaSessionPlaybackState('paused');
     }
   }
 
   function resetPlayer() {
+    userPaused = true;
+    playAttemptSeq += 1;
+    clearStallRecoveryState(true);
     isPlayingTransitionChime = false;
     pendingNextTrackId = null;
     currentIndex = -1;
@@ -681,6 +915,12 @@
     timeCurrent.textContent = '0:00';
     timeDuration.textContent = '0:00';
     progressFill.style.width = '0%';
+    syncMediaSessionPlaybackState('none');
+    if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function') {
+      try {
+        navigator.mediaSession.setPositionState();
+      } catch (_) {}
+    }
     renderQueue();
   }
 
@@ -696,7 +936,7 @@
 
   function togglePlayPause() {
     if (currentIndex === -1) {
-      const firstReady = queue.findIndex(it => it.status === 'ready');
+      const firstReady = queue.findIndex(it => isItemPlayable(it));
       if (firstReady !== -1) {
         loadTrack(firstReady, true);
       } else {
@@ -706,23 +946,24 @@
     }
 
     if (audio.paused) {
-      audio.play().then(() => {
-        isPlaying = true;
-        updatePlayPauseUI();
-      }).catch(err => {
-        console.warn('Playback error:', err);
-      });
+      userPaused = false;
+      safePlayAudio('user-play', { maxRetries: 1, retryDelayMs: 400 });
     } else {
+      userPaused = true;
+      playAttemptSeq += 1;
+      clearStallRecoveryState();
       audio.pause();
       isPlaying = false;
       updatePlayPauseUI();
+      syncMediaSessionPlaybackState('paused');
     }
   }
 
   function seekRelative(seconds) {
-    if (!audio.src) return;
-    const newTime = Math.max(0, Math.min(audio.currentTime + seconds, audio.duration || 0));
+    if (!audio.src || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    const newTime = Math.max(0, Math.min(audio.currentTime + seconds, audio.duration));
     audio.currentTime = newTime;
+    syncMediaSessionPositionState(true);
     showToast(seconds > 0 ? `+${seconds}s 進む` : `${seconds}s 戻る`);
   }
 
@@ -730,13 +971,13 @@
     if (queue.length === 0) return;
     let nextIdx = -1;
     for (let i = currentIndex + 1; i < queue.length; i++) {
-      if (queue[i].status === 'ready') {
+      if (isItemPlayable(queue[i])) {
         nextIdx = i;
         break;
       }
     }
     if (nextIdx !== -1) {
-      loadTrack(nextIdx, true);
+      loadTrack(nextIdx, true, { fromBackgroundTransition: document.hidden });
     } else {
       showToast('次の再生可能トラックがありません');
     }
@@ -746,13 +987,13 @@
     if (queue.length === 0) return;
     let prevIdx = -1;
     for (let i = currentIndex - 1; i >= 0; i--) {
-      if (queue[i].status === 'ready') {
+      if (isItemPlayable(queue[i])) {
         prevIdx = i;
         break;
       }
     }
     if (prevIdx !== -1) {
-      loadTrack(prevIdx, true);
+      loadTrack(prevIdx, true, { fromBackgroundTransition: document.hidden });
     } else {
       showToast('前のトラックがありません');
     }
@@ -763,11 +1004,28 @@
     const speed = speeds[currentSpeedIdx];
     audio.playbackRate = speed;
     btnSpeed.textContent = `${speed.toFixed(speed % 1 === 0 ? 1 : 2)}x`;
+    syncMediaSessionPositionState(true);
     showToast(`再生速度: ${btnSpeed.textContent}`);
   }
 
   function playTransitionChimeThenTrack(nextTrackId) {
     if (!nextTrackId) return;
+
+    // In background, skip the transition chime to avoid 2-step audio.src swap that Android Chrome can suspend
+    if (document.hidden || document.visibilityState !== 'visible') {
+      const directIdx = queue.findIndex(it => it.id === nextTrackId && isItemPlayable(it));
+      if (directIdx !== -1) {
+        loadTrack(directIdx, true, { fromBackgroundTransition: true });
+      } else {
+        isPlaying = false;
+        updatePlayPauseUI();
+        syncMediaSessionPlaybackState('none');
+      }
+      return;
+    }
+
+    userPaused = false;
+    clearStallRecoveryState(true);
     isPlayingTransitionChime = true;
     pendingNextTrackId = nextTrackId;
     audio.src = TRANSITION_CHIME_URL;
@@ -775,6 +1033,7 @@
     audio.play().then(() => {
       isPlaying = true;
       updatePlayPauseUI();
+      syncMediaSessionPlaybackState('playing');
     }).catch((err) => {
       console.warn('Transition chime playback failed, advancing directly:', err);
       const targetId = pendingNextTrackId;
@@ -782,10 +1041,11 @@
       pendingNextTrackId = null;
       const idx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
       if (idx !== -1) {
-        loadTrack(idx, true);
+        loadTrack(idx, true, { fromBackgroundTransition: document.hidden });
       } else {
         isPlaying = false;
         updatePlayPauseUI();
+        syncMediaSessionPlaybackState('none');
       }
     });
   }
@@ -802,29 +1062,110 @@
     }
   }
 
-  // Progress Bar
+  // Audio Lifecycle & MediaSession Sync Listeners
+  audio.addEventListener('play', () => {
+    isPlaying = true;
+    updatePlayPauseUI();
+    syncMediaSessionPlaybackState('playing');
+    if (!isPlayingTransitionChime && currentIndex >= 0) {
+      precacheUpcomingAudio(currentIndex, 2);
+    }
+  });
+
+  audio.addEventListener('playing', () => {
+    isPlaying = true;
+    updatePlayPauseUI();
+    clearStallRecoveryState();
+    syncMediaSessionPlaybackState('playing');
+    syncMediaSessionPositionState(true);
+  });
+
+  audio.addEventListener('pause', () => {
+    if (isPlayingTransitionChime) return;
+    isPlaying = false;
+    updatePlayPauseUI();
+    clearStallRecoveryState();
+    if (!audio.ended) {
+      syncMediaSessionPlaybackState('paused');
+      syncMediaSessionPositionState(true);
+    }
+  });
+
+  audio.addEventListener('loadedmetadata', () => {
+    if (isPlayingTransitionChime) return;
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      timeDuration.textContent = formatTime(audio.duration);
+    }
+    syncMediaSessionPositionState(true);
+  });
+
+  audio.addEventListener('durationchange', () => {
+    if (isPlayingTransitionChime) return;
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      timeDuration.textContent = formatTime(audio.duration);
+    }
+    syncMediaSessionPositionState(true);
+  });
+
+  audio.addEventListener('ratechange', () => {
+    if (isPlayingTransitionChime) return;
+    syncMediaSessionPositionState(true);
+  });
+
+  audio.addEventListener('seeked', () => {
+    if (isPlayingTransitionChime) return;
+    syncMediaSessionPositionState(true);
+  });
+
+  audio.addEventListener('waiting', () => {
+    scheduleStallRecovery('waiting');
+  });
+
+  audio.addEventListener('stalled', () => {
+    scheduleStallRecovery('stalled');
+  });
+
+  audio.addEventListener('canplay', () => {
+    clearStallRecoveryState();
+  });
+
+  // Progress Bar & Throttled MediaSession Position Sync
   audio.addEventListener('timeupdate', () => {
-    if (isPlayingTransitionChime || !audio.duration) return;
+    if (isPlayingTransitionChime || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
     const percent = (audio.currentTime / audio.duration) * 100;
     progressFill.style.width = `${percent}%`;
     timeCurrent.textContent = formatTime(audio.currentTime);
+    syncMediaSessionPositionState(false);
   });
 
   audio.addEventListener('error', () => {
-    if (!isPlayingTransitionChime) return;
-    const targetId = pendingNextTrackId;
-    isPlayingTransitionChime = false;
-    pendingNextTrackId = null;
-    const idx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
-    if (idx !== -1) {
-      loadTrack(idx, true);
+    if (isPlayingTransitionChime) {
+      const targetId = pendingNextTrackId;
+      isPlayingTransitionChime = false;
+      pendingNextTrackId = null;
+      const idx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
+      if (idx !== -1) {
+        loadTrack(idx, true, { fromBackgroundTransition: document.hidden });
+      } else {
+        isPlaying = false;
+        updatePlayPauseUI();
+        syncMediaSessionPlaybackState('none');
+      }
+      return;
+    }
+
+    if (!userPaused && currentTrackId && audio.src && stallRecoveryCount < MAX_STALL_RECOVERIES_PER_TRACK) {
+      scheduleStallRecovery('error');
     } else {
       isPlaying = false;
       updatePlayPauseUI();
+      syncMediaSessionPlaybackState(currentTrackId && audio.src ? 'paused' : 'none');
     }
   });
 
   audio.addEventListener('ended', () => {
+    clearStallRecoveryState();
+
     // 1. If the short transition chime just finished, start the queued next article immediately
     if (isPlayingTransitionChime) {
       const targetId = pendingNextTrackId;
@@ -832,10 +1173,11 @@
       pendingNextTrackId = null;
       const nextIdx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
       if (nextIdx !== -1) {
-        loadTrack(nextIdx, true);
+        loadTrack(nextIdx, true, { fromBackgroundTransition: document.hidden });
       } else {
         isPlaying = false;
         updatePlayPauseUI();
+        syncMediaSessionPlaybackState('none');
       }
       return;
     }
@@ -855,7 +1197,8 @@
         if (
           queue[i].id !== finishedId &&
           queue[i].status === 'ready' &&
-          !pendingListenedIds.has(queue[i].id)
+          !pendingListenedIds.has(queue[i].id) &&
+          isItemPlayable(queue[i])
         ) {
           nextItem = queue[i];
           break;
@@ -879,56 +1222,161 @@
       autoMarkTrackListened(finishedId);
     }
 
-    // 3. Auto-advance to next ready track with gentle transition chime
+    // 3. Auto-advance to next ready track (skip chime in background to avoid 2-step src swap)
     if (nextItem) {
       currentTrackId = nextItem.id;
       currentTrackItem = nextItem;
       currentIndex = queue.findIndex(it => it.id === nextItem.id);
       renderQueue();
-      playTransitionChimeThenTrack(nextItem.id);
+      if (document.hidden || document.visibilityState !== 'visible') {
+        if (currentIndex !== -1) {
+          loadTrack(currentIndex, true, { fromBackgroundTransition: true });
+        } else {
+          syncMediaSessionPlaybackState('none');
+        }
+      } else {
+        playTransitionChimeThenTrack(nextItem.id);
+      }
     } else if (removedFromView) {
       resetPlayer();
+    } else {
+      syncMediaSessionPlaybackState('none');
     }
   });
 
   // Touch & Click Seeking on Giant Progress Bar
   progressWrap.addEventListener('click', (e) => {
-    if (!audio.duration) return;
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
     const rect = progressWrap.getBoundingClientRect();
     const ratio = Math.max(0, Math.min((e.clientX - rect.left) / rect.width, 1));
     audio.currentTime = ratio * audio.duration;
+    syncMediaSessionPositionState(true);
   });
 
   // -------------------------------------------------------------
   // MediaSession API (Lock Screen & Bluetooth Headset Integration)
   // -------------------------------------------------------------
-  function updateMediaSession(item) {
+  function syncMediaSessionPlaybackState(state) {
     if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = state;
+    } catch (err) {
+      console.warn('[App] MediaSession playbackState update failed:', err);
+    }
+  }
 
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: item.title,
-      artist: 'Readout - Runner Audio',
-      album: 'Readout Daily Queue',
-      artwork: [
-        { src: '/static/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-        { src: '/static/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-      ],
+  function syncMediaSessionPositionState(force = false) {
+    if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') return;
+    if (isPlayingTransitionChime) return;
+    const now = Date.now();
+    if (!force && now - lastPositionStateSyncAt < MEDIA_SESSION_POS_THROTTLE_MS) return;
+
+    const duration = audio.duration;
+    const position = audio.currentTime;
+    const playbackRate = audio.playbackRate || 1.0;
+
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    if (!Number.isFinite(position) || position < 0) return;
+    const safePosition = Math.min(position, duration);
+    const safeRate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1.0;
+
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate: safeRate,
+        position: safePosition,
+      });
+      lastPositionStateSyncAt = now;
+    } catch (err) {
+      console.warn('[App] MediaSession setPositionState failed:', err);
+    }
+  }
+
+  function setMediaSessionActionHandlerSafe(action, handler) {
+    if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setActionHandler !== 'function') return;
+    try {
+      navigator.mediaSession.setActionHandler(action, handler);
+    } catch (err) {
+      console.warn(`[App] MediaSession action '${action}' unsupported:`, err);
+    }
+  }
+
+  function setupMediaSessionHandlers() {
+    if (!('mediaSession' in navigator) || mediaSessionHandlersBound) return;
+    mediaSessionHandlersBound = true;
+
+    setMediaSessionActionHandlerSafe('play', () => {
+      if (currentIndex === -1 || !audio.src) {
+        const firstReady = queue.findIndex(it => isItemPlayable(it));
+        if (firstReady !== -1) {
+          loadTrack(firstReady, true, { fromBackgroundTransition: document.hidden });
+        }
+        return;
+      }
+      userPaused = false;
+      safePlayAudio('mediaSession:play', { maxRetries: 2, retryDelayMs: 400, allowRetryOnNotAllowed: true });
     });
 
-    navigator.mediaSession.setActionHandler('play', () => {
-      audio.play();
-      isPlaying = true;
-      updatePlayPauseUI();
-    });
-    navigator.mediaSession.setActionHandler('pause', () => {
+    setMediaSessionActionHandlerSafe('pause', () => {
+      userPaused = true;
+      playAttemptSeq += 1;
+      clearStallRecoveryState();
       audio.pause();
       isPlaying = false;
       updatePlayPauseUI();
+      syncMediaSessionPlaybackState('paused');
     });
-    navigator.mediaSession.setActionHandler('seekbackward', () => seekRelative(-10));
-    navigator.mediaSession.setActionHandler('seekforward', () => seekRelative(30));
-    navigator.mediaSession.setActionHandler('previoustrack', playPrev);
-    navigator.mediaSession.setActionHandler('nexttrack', playNext);
+
+    setMediaSessionActionHandlerSafe('seekbackward', (details) => {
+      const offset = details && Number.isFinite(details.seekOffset) && details.seekOffset > 0 ? details.seekOffset : 10;
+      seekRelative(-offset);
+    });
+
+    setMediaSessionActionHandlerSafe('seekforward', (details) => {
+      const offset = details && Number.isFinite(details.seekOffset) && details.seekOffset > 0 ? details.seekOffset : 30;
+      seekRelative(offset);
+    });
+
+    setMediaSessionActionHandlerSafe('previoustrack', () => {
+      playPrev();
+    });
+
+    setMediaSessionActionHandlerSafe('nexttrack', () => {
+      playNext();
+    });
+
+    setMediaSessionActionHandlerSafe('seekto', (details) => {
+      if (!details || !Number.isFinite(details.seekTime)) return;
+      if (!audio.src || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      const targetTime = Math.max(0, Math.min(details.seekTime, audio.duration));
+      if (details.fastSeek && typeof audio.fastSeek === 'function') {
+        audio.fastSeek(targetTime);
+      } else {
+        audio.currentTime = targetTime;
+      }
+      syncMediaSessionPositionState(true);
+    });
+  }
+
+  function updateMediaSession(item) {
+    if (!('mediaSession' in navigator) || !item) return;
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: item.title,
+        artist: 'Readout - Runner Audio',
+        album: 'Readout Daily Queue',
+        artwork: [
+          { src: '/static/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/static/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+        ],
+      });
+    } catch (err) {
+      console.warn('[App] MediaSession metadata update failed:', err);
+    }
+
+    setupMediaSessionHandlers();
+    syncMediaSessionPositionState(true);
   }
 
   // -------------------------------------------------------------
@@ -1854,6 +2302,7 @@
   // -------------------------------------------------------------
   setupBookmarklet();
   setupPdfUpload();
+  setupMediaSessionHandlers();
   fetchQueue();
   setInterval(() => {
     const hasActiveTask = queue.some(it => it.status === 'pending' || it.status === 'processing');

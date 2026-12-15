@@ -36,12 +36,15 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - **高コントラスト・ダークテーマ**: 屋外直射日光下やOLED画面でも見やすい漆黒（`#0A0A0E`）× ネオンイエロー（`#CCFF00`）。
    - **大型タッチUI**: 揺れや手袋着用時でも誤タップしない特大再生ボタン、10秒戻し（-10s）/ 30秒送り（+30s）ボタン。
    - **再生速度変更**: 1.0x / 1.25x / 1.5x / 2.0x をワンタップ切り替え。
-   - **Service Worker (`sw.js`) による完全オフライン再生**:
-     - 静的アセットキャッシュに加え、生成済み MP3 音声を CacheStorage に自動事前キャッシュ。
+   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v15`）**:
+     - 静的アセットキャッシュに加え、再生開始・トラック読込時に現在トラック＋次トラック最大 2 件を優先的に CacheStorage へ先読みキャッシュ（`CACHE_AUDIO` 重複排除対応）。
      - 地下鉄や電波圏外のランニングコースでもキャッシュから途切れず再生可能。
-     - CacheStorage からの Range リクエスト（206 Partial Content）ハンドリングを実装。
+     - CacheStorage からの Range リクエスト（206 Partial Content、末尾バイト範囲およびクランプ対応）ハンドリングを実装。
+     - バックグラウンド時（`document.hidden === true`）のトラック終了時はチャイム経由の 2 段階 `audio.src` 差し替えを回避し、直接次の再生可能トラックへ遷移（フォアグラウンド時は従来どおり記事間チャイム再生）。
+     - `stalled` / `waiting` 停滞時やバックグラウンド切替直後の `audio.play()` 一時エラーに対する回数制限付き安全リカバリ、およびフォアグラウンド復帰時（`visibilitychange`）の UI・再生状態同期を実装。
    - **MediaSession API 完全連動**:
-     - Android / Pixel のロック画面ウィジェット、通知コントロール、および骨伝導イヤホン（Shokz等）の物理ボタン（Play, Pause, Next, Prev, Seek）と同期。
+     - Android / Pixel のロック画面ウィジェット、通知コントロール、および骨伝導イヤホン（Shokz等）の物理ボタン（`play`, `pause`, `seekbackward`, `seekforward`, `previoustrack`, `nexttrack`, `seekto`）と同期。
+     - `play` / `playing` / `pause` / `ended` に連動した `playbackState` 更新、および `loadedmetadata` / `durationchange` / `ratechange` / `seeked` / スロットル付き `timeupdate` による `setPositionState` 同期に対応。
 
 4. **複数ページ・連載コラム記事の自動検出 ＆ 1本化マージ (`poc_pipeline.py`)**:
    - 日経BP、東洋経済、ダイヤモンド、ITmedia 等の複数ページ分割記事（`?P=2` や `<link rel="next">`、ページネーション）や連載コラム（`data-content-type="nextArticle"` 等）を自動検出。
