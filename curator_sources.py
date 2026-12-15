@@ -44,7 +44,7 @@ REQUEST_HEADERS = {
     "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
 }
 
-# Priority RSS / Atom Sources organized by editorial track (29 verified HTTP 200 full-text / OA feeds)
+# Priority RSS / Atom Sources organized by editorial track (34 verified HTTP 200 full-text / OA feeds)
 PRIORITY_FEEDS: List[Dict[str, Any]] = [
     # --- 経営・組織・戦略 (Core: Management / Strategy / Governance) ---
     {
@@ -111,6 +111,47 @@ PRIORITY_FEEDS: List[Dict[str, Any]] = [
         "lang": "en",
         "domain": "www.oneusefulthing.org",
     },
+    {
+        "name": "Kellogg Insight",
+        "url": "https://insight.kellogg.northwestern.edu/feed/rss",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "insight.kellogg.northwestern.edu",
+    },
+    {
+        "name": "First Round Review",
+        "url": "https://review.firstround.com/articles/rss/",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "review.firstround.com",
+    },
+    {
+        "name": "California Management Review (CMR Insights)",
+        "url": "https://cmr.berkeley.edu/feed.xml",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "cmr.berkeley.edu",
+    },
+    {
+        "name": "Commoncog",
+        "url": "https://commoncog.com/rss/",
+        "category": "management",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "commoncog.com",
+    },
+    # --- 企業文化・組織開発 (Core: Organization & Workplace Culture) ---
+    {
+        "name": "Charter (Charter Works)",
+        "url": "https://www.charterworks.com/rss/",
+        "category": "organization_hr",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.charterworks.com",
+    },
     # --- マーケティング・市場調査データ (Core: Marketing & Survey Research) ---
     {
         "name": "Ipsos",
@@ -143,6 +184,46 @@ PRIORITY_FEEDS: List[Dict[str, Any]] = [
         "track_hint": "core",
         "lang": "en",
         "domain": "www.marketingdive.com",
+    },
+    {
+        "name": "Gallup Workplace",
+        "url": "https://news.gallup.com/topic/workplace.rss",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "news.gallup.com",
+    },
+    {
+        "name": "Gallup Business",
+        "url": "https://news.gallup.com/topic/business.rss",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "news.gallup.com",
+    },
+    {
+        "name": "Think with Google",
+        "url": "https://www.thinkwithgoogle.com/rss.xml",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.thinkwithgoogle.com",
+    },
+    {
+        "name": "Forrester Blogs",
+        "url": "https://www.forrester.com/blogs/feed/",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.forrester.com",
+    },
+    {
+        "name": "Nielsen Norman Group",
+        "url": "https://www.nngroup.com/feed/rss/",
+        "category": "marketing_research",
+        "track_hint": "core",
+        "lang": "en",
+        "domain": "www.nngroup.com",
     },
     # --- テック・AI 戦略 (Core: Tech & AI) ---
     {
@@ -196,14 +277,6 @@ PRIORITY_FEEDS: List[Dict[str, Any]] = [
         "allow_abstract_only": True,
     },
     {
-        "name": "Construction Physics",
-        "url": "https://www.construction-physics.com/feed",
-        "category": "systems_industry",
-        "track_hint": "discovery",
-        "lang": "en",
-        "domain": "www.construction-physics.com",
-    },
-    {
         "name": "Noahpinion",
         "url": "https://www.noahpinion.blog/feed",
         "category": "economics_policy",
@@ -227,7 +300,7 @@ PRIORITY_FEEDS: List[Dict[str, Any]] = [
         "lang": "en",
         "domain": "www.visualcapitalist.com",
     },
-    # --- 幅広い知的発見 (Wild Card: Data Essays, Science, History, Culture) ---
+    # --- 幅広い知的発見 (Wild Card: Data Essays & Society) ---
     {
         "name": "Our World in Data",
         "url": "https://ourworldindata.org/atom.xml",
@@ -237,44 +310,12 @@ PRIORITY_FEEDS: List[Dict[str, Any]] = [
         "domain": "ourworldindata.org",
     },
     {
-        "name": "Works in Progress",
-        "url": "https://worksinprogress.co/rss.xml",
-        "category": "progress_history_science",
-        "track_hint": "wildcard",
-        "lang": "en",
-        "domain": "worksinprogress.co",
-    },
-    {
-        "name": "Asimov Press",
-        "url": "https://www.asimov.press/feed",
-        "category": "science_biotech",
-        "track_hint": "wildcard",
-        "lang": "en",
-        "domain": "www.asimov.press",
-    },
-    {
         "name": "Asterisk Magazine",
         "url": "https://asteriskmag.com/feed",
         "category": "progress_society",
         "track_hint": "wildcard",
         "lang": "en",
         "domain": "asteriskmag.com",
-    },
-    {
-        "name": "Quanta Magazine",
-        "url": "https://www.quantamagazine.org/feed/",
-        "category": "science_math",
-        "track_hint": "wildcard",
-        "lang": "en",
-        "domain": "www.quantamagazine.org",
-    },
-    {
-        "name": "Public Domain Review",
-        "url": "https://publicdomainreview.org/rss.xml",
-        "category": "history_culture",
-        "track_hint": "wildcard",
-        "lang": "en",
-        "domain": "publicdomainreview.org",
     },
     {
         "name": "Pudding.cool",
@@ -788,6 +829,10 @@ def fetch_priority_rss_candidates(
                 link = (entry.get("link") or "").strip()
                 title = (entry.get("title") or "").strip()
                 if not link or not title:
+                    continue
+                if not link.startswith(("http://", "https://")):
+                    link = urllib.parse.urljoin(feed_cfg["url"], link)
+                if not link.startswith(("http://", "https://")):
                     continue
                 if is_non_article_rss_item(title, link):
                     continue

@@ -570,7 +570,7 @@ def build_core_evaluation_prompt(
 【選定方針（重要）】
 - 本枠は他枠（Discovery / Wild Card）とは完全に独立しています。他枠と共通テーマに無理やり寄せる必要は一切なく、この1枠単体で「経営者・マーケティングリサーチ／インサイト実務家としての知的好奇心・HBR的満足感」を最大化する最高品質の記事を高く評価してください。
 - 読者の過去の高評価テーマ・好まれた理由・メモの傾向に強く合致する記事は `interest_fit` を高く、逆に「既知だった」「抽象的すぎ」など低評価傾向に該当する記事は厳しめに評価してください。
-- 純粋に難解な学術アブストラクトだけの記事（Access: open_abstract）より、十分な本文と具体例・実証データ・実務的洞察を持つ良質な論考記事（MIT SMR, HBS Working Knowledge, LSE Business Review, Behavioral Scientist, The Conversation, Works in Progress, Our World in Data, Ipsos, Pew Research, RIETI 等の free_full_text）を優先的に高く評価してください。
+- 純粋に難解な学術アブストラクトだけの記事（Access: open_abstract）より、十分な本文と具体例・実証データ・実務的洞察を持つ良質な論考記事（MIT SMR, HBS Working Knowledge, Kellogg Insight, First Round Review, LSE Business Review, Behavioral Scientist, The Conversation, Our World in Data, Ipsos, Gallup, Pew Research, RIETI 等の free_full_text）を優先的に高く評価してください。
 
 {_EVAL_QUALITY_CRITERIA}
 
@@ -628,7 +628,7 @@ def build_discovery_evaluation_prompt(
 
 【選定方針（重要）】
 - 本枠は他枠（Core / Wild Card）と完全に独立しています。共通テーマに無理やり寄せる必要は一切なく、この1枠単体で「経営者・マーケティングリサーチ／インサイト実務家としての知的好奇心・HBR的満足感」と視野の広がりを最大化する記事を高く評価してください。
-- 純粋に難解な学術アブストラクトだけの記事（Access: open_abstract）より、十分な本文と具体例・実証データ・豊かなストーリーと洞察を持つ良質な論考記事（MIT SMR, HBS Working Knowledge, LSE Business Review, Behavioral Scientist, The Conversation, Works in Progress, Our World in Data, Ipsos, Pew Research, RIETI 等の free_full_text）を優先的に高く評価してください。
+- 純粋に難解な学術アブストラクトだけの記事（Access: open_abstract）より、十分な本文と具体例・実証データ・豊かなストーリーと洞察を持つ良質な論考記事（MIT SMR, HBS Working Knowledge, Kellogg Insight, LSE Business Review, Behavioral Scientist, The Conversation, Our World in Data, Ipsos, Gallup, Pew Research, RIETI 等の free_full_text）を優先的に高く評価してください。
 
 {_EVAL_QUALITY_CRITERIA}
 
@@ -676,7 +676,7 @@ def build_wildcard_evaluation_prompt(candidates: List[Dict[str, Any]]) -> str:
 
 【選定方針（重要）】
 - 他枠と共通テーマに寄せる必要は一切ありません。普段自分では探さない意外な領域の、独立した1本の良質な読み物として最も面白い記事を高く評価してください。
-- 短い学術アブストラクトだけ（Access: open_abstract）より、十分な本文と具体例・実証データ・魅力的な語り口を持つ良質な論考記事（Works in Progress, Our World in Data, The Conversation, Behavioral Scientist 等の free_full_text）を優先的に高く評価してください。
+- 短い学術アブストラクトだけ（Access: open_abstract）より、十分な本文と具体例・実証データ・魅力的な語り口を持つ良質な論考記事（Our World in Data, Asterisk Magazine, Pudding.cool, The Conversation, Behavioral Scientist 等の free_full_text）を優先的に高く評価してください。
 
 {_EVAL_QUALITY_CRITERIA}
 

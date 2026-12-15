@@ -1242,8 +1242,8 @@ def test_gpt6_luna_and_usage_tracker_and_grounding_off():
 
 def test_rss_scan_25_and_non_article_filter():
     print("[Test 11] RSS 25-entry scan, seen/skipped bypass, and non-article filtering...")
-    assert 24 <= len(curator_sources.PRIORITY_FEEDS) <= 30, (
-        f"Expected 24..30 priority feeds, got {len(curator_sources.PRIORITY_FEEDS)}"
+    assert len(curator_sources.PRIORITY_FEEDS) == 34, (
+        f"Expected 34 priority feeds, got {len(curator_sources.PRIORITY_FEEDS)}"
     )
     assert curator_sources.RSS_SCAN_LIMIT == 25
 
@@ -1504,7 +1504,7 @@ def test_round_robin_source_interleaving():
     )
     assert len({c["source_name"] for c in day2[:16]}) == 15
 
-    # 2. End-to-end collect_and_verify_candidates test with 15 Core + 7 Discovery + 7 Wild Card + OpenAlex + J-STAGE
+    # 2. End-to-end collect_and_verify_candidates test with 25 Core + 6 Discovery + 3 Wild Card + OpenAlex + J-STAGE
     rss_cands = []
     for feed in curator_sources.PRIORITY_FEEDS:
         for i in range(4):
@@ -1576,9 +1576,9 @@ def test_round_robin_source_interleaving():
         for c in res["verified"]
         if c["track_hint"] == "wildcard" and c["discovery_channel"] == "priority_rss"
     }
-    assert len(core_rss_sources) == 15, f"Expected all 15 Core RSS sources, got {len(core_rss_sources)}"
-    assert len(disc_rss_sources) == 7, f"Expected all 7 Discovery RSS sources, got {len(disc_rss_sources)}"
-    assert len(wc_rss_sources) == 7, f"Expected all 7 Wild Card RSS sources, got {len(wc_rss_sources)}"
+    assert len(core_rss_sources) == 20, f"Expected 20 distinct Core RSS sources (16 quota + 4 overflow), got {len(core_rss_sources)}"
+    assert len(disc_rss_sources) == 6, f"Expected all 6 Discovery RSS sources, got {len(disc_rss_sources)}"
+    assert len(wc_rss_sources) == 3, f"Expected all 3 Wild Card RSS sources, got {len(wc_rss_sources)}"
     print("  PASS")
 
 
@@ -1630,6 +1630,86 @@ def test_script_body_max_chars_80000():
     print("  PASS")
 
 
+def test_priority_feeds_composition_and_relative_urljoin():
+    print("[Test 17] Priority RSS 34-feed composition (5 removed, 10 added) & relative URL urljoin normalization...")
+    feeds_by_name = {f["name"]: f for f in curator_sources.PRIORITY_FEEDS}
+    assert len(curator_sources.PRIORITY_FEEDS) == 34
+    assert len(feeds_by_name) == 34, "Duplicate feed names in PRIORITY_FEEDS"
+
+    # Track distribution: 25 Core / 6 Discovery / 3 Wild Card
+    track_counts = {"core": 0, "discovery": 0, "wildcard": 0}
+    for f in curator_sources.PRIORITY_FEEDS:
+        track_counts[f["track_hint"]] += 1
+    assert track_counts == {"core": 25, "discovery": 6, "wildcard": 3}, f"Unexpected track counts: {track_counts}"
+
+    # 5 removed feeds must be absent
+    removed_names = {
+        "Quanta Magazine",
+        "Asimov Press",
+        "Construction Physics",
+        "Public Domain Review",
+        "Works in Progress",
+    }
+    for name in removed_names:
+        assert name not in feeds_by_name, f"Removed feed still present: {name}"
+
+    # 3 kept Wild Card feeds must remain
+    for kept_wc in ("Our World in Data", "Asterisk Magazine", "Pudding.cool"):
+        assert kept_wc in feeds_by_name, f"Kept Wild Card feed missing: {kept_wc}"
+        assert feeds_by_name[kept_wc]["track_hint"] == "wildcard"
+
+    # 10 added feeds must exist with exact metadata
+    expected_added = {
+        "Kellogg Insight": ("https://insight.kellogg.northwestern.edu/feed/rss", "management", "core", "en", "insight.kellogg.northwestern.edu"),
+        "First Round Review": ("https://review.firstround.com/articles/rss/", "management", "core", "en", "review.firstround.com"),
+        "California Management Review (CMR Insights)": ("https://cmr.berkeley.edu/feed.xml", "management", "core", "en", "cmr.berkeley.edu"),
+        "Commoncog": ("https://commoncog.com/rss/", "management", "core", "en", "commoncog.com"),
+        "Charter (Charter Works)": ("https://www.charterworks.com/rss/", "organization_hr", "core", "en", "www.charterworks.com"),
+        "Gallup Workplace": ("https://news.gallup.com/topic/workplace.rss", "marketing_research", "core", "en", "news.gallup.com"),
+        "Gallup Business": ("https://news.gallup.com/topic/business.rss", "marketing_research", "core", "en", "news.gallup.com"),
+        "Think with Google": ("https://www.thinkwithgoogle.com/rss.xml", "marketing_research", "core", "en", "www.thinkwithgoogle.com"),
+        "Forrester Blogs": ("https://www.forrester.com/blogs/feed/", "marketing_research", "core", "en", "www.forrester.com"),
+        "Nielsen Norman Group": ("https://www.nngroup.com/feed/rss/", "marketing_research", "core", "en", "www.nngroup.com"),
+    }
+    for name, (url, cat, track, lang, dom) in expected_added.items():
+        assert name in feeds_by_name, f"Added feed missing: {name}"
+        f = feeds_by_name[name]
+        assert f["url"] == url, f"{name} url mismatch: {f['url']}"
+        assert f["category"] == cat, f"{name} category mismatch: {f['category']}"
+        assert f["track_hint"] == track, f"{name} track_hint mismatch: {f['track_hint']}"
+        assert f["lang"] == lang, f"{name} lang mismatch: {f['lang']}"
+        assert f["domain"] == dom, f"{name} domain mismatch: {f['domain']}"
+
+    # Relative RSS link normalization via urllib.parse.urljoin (CMR Insights case)
+    cmr_feed = [feeds_by_name["California Management Review (CMR Insights)"]]
+    fake_cmr_entries = [
+        {"title": "Relative Root Article", "link": "/2026/12/strategy-insights/", "summary": "body1"},
+        {"title": "Relative Path Article", "link": "2026/12/org-design/", "summary": "body2"},
+        {"title": "Relative Event Notice", "link": "/events/webinar-2026/", "summary": "event"},
+        {"title": "Relative Seen Article", "link": "/2026/12/already-seen/", "summary": "seen"},
+        {"title": "Absolute Article", "link": "https://cmr.berkeley.edu/2026/12/absolute-link/", "summary": "body3"},
+    ]
+    mock_resp = MagicMock(status_code=200, content=b"<rss/>")
+    mock_parsed = MagicMock(entries=fake_cmr_entries)
+    with (
+        patch.object(curator_sources, "PRIORITY_FEEDS", cmr_feed),
+        patch("curator_sources.requests.get", return_value=mock_resp),
+        patch("curator_sources.feedparser.parse", return_value=mock_parsed),
+    ):
+        res = curator_sources.fetch_priority_rss_candidates(
+            max_per_feed=4,
+            scan_limit=25,
+            excluded_urls={"https://cmr.berkeley.edu/2026/12/already-seen/"},
+        )
+
+    assert [r["url"] for r in res] == [
+        "https://cmr.berkeley.edu/2026/12/strategy-insights/",
+        "https://cmr.berkeley.edu/2026/12/org-design/",
+        "https://cmr.berkeley.edu/2026/12/absolute-link/",
+    ], f"Unexpected resolved RSS URLs: {[r['url'] for r in res]}"
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_seven_axis_weighted_score()
     test_slot_based_selection()
@@ -1646,4 +1726,5 @@ if __name__ == "__main__":
     test_eval_excerpt_2200_and_verify_cap_60()
     test_round_robin_source_interleaving()
     test_script_body_max_chars_80000()
+    test_priority_feeds_composition_and_relative_urljoin()
     print("\n=== ALL CURATOR VERIFICATION TESTS PASSED ===")
