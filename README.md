@@ -152,7 +152,7 @@ cd C:\Users\Jun\Documents\Dev\Readout
 | `GET` | `/sw.js` | Service Worker (Rootスコープ配信) |
 | `GET` | `/api/queue` | キューアイテム一覧取得（`?filter=unread\|listened\|all`、デフォルト `unread`） |
 | `POST` | `/api/queue` | 新規URL追加（Web記事 / PDF直リンク対応、バックグラウンド生成開始） |
-| `POST` | `/api/upload-pdf` | **PDFファイルアップロード（Gemini 3.8 Flash ＋ VOICEPEAK 音声化）** |
+| `POST` | `/api/upload-pdf` | **PDFファイルアップロード（Gemini 3.8 Flash ＋ AivisSpeech 音声化［VOICEPEAK/Edge-TTS フォールバック］）** |
 | `GET` | `/pdf/{id}.pdf` | アップロード済み原本PDFダウンロード・プレビュー |
 | `GET` | `/api/bookmarklet` | ワンクリック登録ブックマークレット用エンドポイント（自動クローズ確認画面返却） |
 | `POST` | `/api/queue/{id}/listened` | 既読フラグ更新（`listened_at` 記録、既読一覧へ移動） |
