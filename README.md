@@ -33,10 +33,10 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
      - **`✨ Curator`**: 毎日の AI 厳選推薦 9 本と Research Log を閲覧・即キュー投入・フィードバック・Matrix Note 送信できる画面。
      - **`📥 追加 (URL/PDF)`**: PDF ファイルアップロード（ドラッグ＆ドロップ／スマホファイル選択）を主役に据え、Web 記事・PDF URL 直接入力およびブックマークレット案内を集約。追加完了後は自動で `🎧 再生キュー` タブへ遷移。
      - ※ 内蔵 RSS リーダータブは Curator への役割集約に伴い廃止（Pocket Casts 等向けプライベート Podcast 出力 `GET /feed.xml` は引き続き維持）。
-   - **高コントラスト・ダークテーマ**: 屋外直射日光下やOLED画面でも見やすい漆黒（`#0A0A0E`）× ネオンイエロー（`#CCFF00`）。
-   - **大型タッチUI**: 揺れや手袋着用時でも誤タップしない特大再生ボタン、10秒戻し（-10s）/ 30秒送り（+30s）ボタン。
+   - **Precision Editorial Audio デザインシステム（`DESIGN.md` / v16）**: `jp-craft-ui`（日本語ゴシック固定・`serif` 禁止・WCAG AA 4.5:1+・最小 `11px`・`tabular-nums`・囲み枠 ≤ 2 層）および Forma の Precision Cyber 思想に基づく刷新。`#0B0F19` マイクログリッド背景、`#111827` / `#131C2E` 面、`#1E3A8A` コバルト構造線、シアン `#38BDF8`（再生中・シークバー・フォーカス）・ライム `#A3E635`（`ONLINE`・準備完了・オフライン済）・オレンジ `#F97316`（注意・失敗シグナル）の小面積アクセント、シャープ角丸（`4〜6px`）、選択的 L 字照準ブラケット、カスタム SVG ロゴ **Signal Bookmark**（ヘッダー横組み `READOUT [AUDIO]` ＆ `static/icon.svg` / `icon-192.png` / `icon-512.png`）、および全 UI 絵文字の `1.5px` 単色線画 SVG 統一を適用（既存 UI 文言は完全保持）。
+   - **大型タッチUI**: 揺れや手袋着用時でも誤タップしない特大再生ボタン（高コントラスト `#38BDF8` ソリッド・常時グローなし）、10秒戻し（-10s）/ 30秒送り（+30s）ボタン。
    - **再生速度変更**: 1.0x / 1.25x / 1.5x / 2.0x をワンタップ切り替え。
-   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v15`）**:
+   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v16`）**:
      - 静的アセットキャッシュに加え、再生開始・トラック読込時に現在トラック＋次トラック最大 2 件を優先的に CacheStorage へ先読みキャッシュ（`CACHE_AUDIO` 重複排除対応）。
      - 地下鉄や電波圏外のランニングコースでもキャッシュから途切れず再生可能。
      - CacheStorage からの Range リクエスト（206 Partial Content、末尾バイト範囲およびクランプ対応）ハンドリングを実装。
@@ -88,14 +88,16 @@ Readout/
 │   ├── pdfs/              # アップロードされた原本PDFファイル保管
 │   └── logs/              # バックグラウンド起動・Curator日次ログ
 ├── output/                # 生成された MP3 および テキスト原稿
+├── DESIGN.md              # Precision Editorial Audio デザインシステム仕様書 (v16)
 ├── static/
+│   ├── icon.svg           # Signal Bookmark カスタム SVG ロゴ / Favicon
 │   ├── css/
-│   │   └── style.css      # ランナー特化ハイコントラスト CSS (3タブ・Curator・PDF/URL追加)
+│   │   └── style.css      # Precision Editorial Audio CSS (v16・3タブ・Curator・PDF/URL追加)
 │   ├── js/
 │   │   └── app.js         # PWA クライアントロジック (MediaSession/キャッシュ/Curator/PDF/URL追加)
-│   ├── icons/             # 192x192, 512x512 PWA アプリアイコン
+│   ├── icons/             # 192x192, 512x512 PWA アプリアイコン (icon.svg から生成)
 │   ├── manifest.json      # PWA Web App Manifest
-│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker
+│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v16)
 ├── templates/
 │   └── index.html         # PWA UI テンプレート (3タブ: 再生キュー / Curator / 追加 (URL・PDF))
 ├── main.py                # FastAPI メインアプリケーション (Curator/PDF/キュー/Podcast RSS API)

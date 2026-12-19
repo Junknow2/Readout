@@ -19,7 +19,7 @@
   let stallRecoveryTimer = null;
   let stallRecoveryCount = 0;
   let mediaSessionHandlersBound = false;
-  const CACHE_NAME = 'readout-v15';
+  const CACHE_NAME = 'readout-v16';
   const MEDIA_SESSION_POS_THROTTLE_MS = 1000;
   const STALL_RECOVERY_DELAY_MS = 6000;
   const MAX_STALL_RECOVERIES_PER_TRACK = 3;
@@ -305,15 +305,38 @@
       .replace(/'/g, '&#039;');
   }
 
+  const RO_ICONS = {
+    spark: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polygon points="12 2 14.9 9.1 22 12 14.9 14.9 12 22 9.1 14.9 2 12 9.1 9.1 12 2"/></svg>',
+    mic: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="9" y="2" width="6" height="12"/><path d="M5 10v2a7 7 0 0 0 14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>',
+    volume: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>',
+    file: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M14 2H6v20h12V8z"/><polyline points="14 2 14 8 18 8"/></svg>',
+    bolt: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+    link: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+    check: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+    note: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M14 2H6v20h12V8z"/><polyline points="14 2 14 8 18 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>',
+    clock: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="3" y="3" width="18" height="18"/><polyline points="12 7 12 12 16 14"/></svg>',
+    alert: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polygon points="12 3 22 20 2 20 12 3"/><line x1="12" y1="10" x2="12" y2="14"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    headphones: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3z"/><path d="M3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>',
+    download: '<svg class="ro-icon ro-icon-inline" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M21 15v4H3v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
+    list: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><rect x="3" y="5" width="2" height="2" fill="currentColor" stroke="none"/><rect x="3" y="11" width="2" height="2" fill="currentColor" stroke="none"/><rect x="3" y="17" width="2" height="2" fill="currentColor" stroke="none"/></svg>',
+    news: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="3" y="4" width="18" height="16"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="12" y2="13"/></svg>',
+    pen: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5l4 4L7 21H3v-4z"/></svg>',
+    calendar: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="3" y="4" width="18" height="17"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+    globe: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>',
+    bulb: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>',
+    trash: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14H5V6m3 0V3h8v3"/></svg>',
+    undo: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+  };
+
   function renderEngineBadge(engine) {
     if (engine === 'aivisspeech') {
-      return '<span class="badge-tts-engine aivisspeech" title="AivisSpeechで生成">✨ AivisSpeech</span>';
+      return `<span class="badge-tts-engine aivisspeech" title="AivisSpeechで生成">${RO_ICONS.spark} AivisSpeech</span>`;
     }
     if (engine === 'voicepeak') {
-      return '<span class="badge-tts-engine voicepeak" title="VOICEPEAKで生成">🎙️ VOICEPEAK</span>';
+      return `<span class="badge-tts-engine voicepeak" title="VOICEPEAKで生成">${RO_ICONS.mic} VOICEPEAK</span>`;
     }
     if (engine === 'edge_tts') {
-      return '<span class="badge-tts-engine edge-tts" title="Edge-TTSで生成">🔊 Edge-TTS</span>';
+      return `<span class="badge-tts-engine edge-tts" title="Edge-TTSで生成">${RO_ICONS.volume} Edge-TTS</span>`;
     }
     return '';
   }
@@ -634,7 +657,7 @@
     }
     const origHtml = btn.innerHTML;
     btn.disabled = true;
-    btn.textContent = '⏳ 送信中...';
+    btn.innerHTML = `${RO_ICONS.clock} 送信中...`;
     try {
       const res = await fetch(`/api/queue/${item.id}/send-to-matrix-note`, {
         method: 'POST',
@@ -649,7 +672,7 @@
       item.sent_to_matrix_note = true;
       item.matrix_note_id = data.note_id || item.matrix_note_id;
       btn.classList.add('sent');
-      btn.innerHTML = '✅ Matrix済';
+      btn.innerHTML = `${RO_ICONS.check} Matrix済`;
       showToast(data.already_sent ? 'すでに Matrix Note へ送信済みです' : '📝 Matrix Note へメモを送信しました！');
     } catch (err) {
       showToast(`エラー: ${err.message}`);
@@ -1397,7 +1420,7 @@
         queueList.innerHTML = `
           <div class="queue-empty">
             <p class="queue-empty-title">未読キューは空です</p>
-            <p>「📥 追加」タブからURLやPDFを登録するか、Curator から追加してください。</p>
+            <p>「${RO_ICONS.download} 追加」タブからURLやPDFを登録するか、Curator から追加してください。</p>
           </div>
         `;
       }
@@ -1415,7 +1438,7 @@
       const isCached = !isAudioDeleted && item.audio_filename && cachedAudioUrls.has(`/audio/${item.audio_filename}`);
 
       let cardClass = 'queue-card';
-      if (isCurrent) cardClass += ' active-item';
+      if (isCurrent) cardClass += ' active-item reticle';
       if (isProcessing) cardClass += ' processing-item';
       if (isListened) cardClass += ' listened-item';
       if (isAudioDeleted) cardClass += ' audio-deleted-item';
@@ -1436,20 +1459,20 @@
       // Multi-page Badge
       let pageBadgeHtml = '';
       if (item.page_count && item.page_count > 1) {
-        pageBadgeHtml = `<span class="badge-status" style="background:rgba(59,130,246,0.18);color:#60a5fa;border:1px solid rgba(59,130,246,0.3);">全${item.page_count}ページ結合</span>`;
+        pageBadgeHtml = `<span class="badge-status badge-multipage">全${item.page_count}ページ結合</span>`;
       }
 
       // PDF Badge
       let pdfBadgeHtml = '';
       const isPdfItem = item.item_type === 'pdf' || (item.url && item.url.startsWith('upload:')) || (item.url && item.url.toLowerCase().endsWith('.pdf'));
       if (isPdfItem) {
-        pdfBadgeHtml = `<span class="badge-status" style="background:rgba(236,72,153,0.18);color:#f472b6;border:1px solid rgba(236,72,153,0.3);">📄 PDF</span>`;
+        pdfBadgeHtml = `<span class="badge-status badge-pdf">${RO_ICONS.file} PDF</span>`;
       }
 
       // Offline Badge
       let offlineBadgeHtml = '';
       if (isCached) {
-        offlineBadgeHtml = `<span class="badge-offline">⚡ オフライン済</span>`;
+        offlineBadgeHtml = `<span class="badge-offline">${RO_ICONS.bolt} オフライン済</span>`;
       }
 
       // TTS Engine Badge
@@ -1468,15 +1491,15 @@
       const hasHttpUrl = item.url && (item.url.startsWith('http://') || item.url.startsWith('https://'));
       const sourceRowHtml = hasHttpUrl
         ? `<div class="card-source-row">
-             <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener" class="card-source-link" title="${escapeHtml(item.url)}">🔗 ${escapeHtml(item.source_name || item.url)}</a>
+             <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener" class="card-source-link" title="${escapeHtml(item.url)}">${RO_ICONS.link} ${escapeHtml(item.source_name || item.url)}</a>
            </div>`
         : '';
 
       // Matrix Note Button
       const isSentMatrix = !!item.sent_to_matrix_note;
       const matrixBtnHtml = isSentMatrix
-        ? `<button class="btn-card-action btn-matrix-note sent" data-action="matrix" title="Matrix Note へ送信済み">✅ Matrix済</button>`
-        : `<button class="btn-card-action btn-matrix-note" data-action="matrix" title="Matrix Note へメモ送信">📝 Matrix Note</button>`;
+        ? `<button class="btn-card-action btn-matrix-note sent" data-action="matrix" title="Matrix Note へ送信済み">${RO_ICONS.check} Matrix済</button>`
+        : `<button class="btn-card-action btn-matrix-note" data-action="matrix" title="Matrix Note へメモ送信">${RO_ICONS.note} Matrix Note</button>`;
 
       // Status toggle button (Listened / Unread)
       let statusToggleBtnHtml = '';
@@ -1484,14 +1507,14 @@
         if (!isAudioDeleted) {
           statusToggleBtnHtml = `
             <button class="btn-card-action btn-unread" data-action="unread" title="未読キューへ戻す">
-              ↩ 未読に戻す
+              ${RO_ICONS.undo} 未読に戻す
             </button>
           `;
         }
       } else {
         statusToggleBtnHtml = `
           <button class="btn-card-action btn-listened" data-action="listened" title="聴き終わった（既読一覧へ移動）">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            ${RO_ICONS.check}
             既読
           </button>
         `;
@@ -1515,7 +1538,7 @@
           ${matrixBtnHtml}
           ${statusToggleBtnHtml}
           <button class="btn-card-action btn-delete" data-action="delete" title="削除">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            ${RO_ICONS.trash}
             削除
           </button>
         </div>
@@ -1918,7 +1941,7 @@
       curatorDailyList.innerHTML = `
         <div class="queue-empty">
           <p class="queue-empty-title">キュレーション結果がありません</p>
-          <p>「⚡ もう1セット追加」を押すか、毎日 03:00 の自動生成をお待ちください。</p>
+          <p>「${RO_ICONS.bolt} もう1セット追加」を押すか、毎日 03:00 の自動生成をお待ちください。</p>
         </div>
       `;
       return;
@@ -1936,7 +1959,7 @@
     const summaryBar = document.createElement('div');
     summaryBar.className = 'curator-lineup-summary';
     summaryBar.innerHTML = `
-      <span class="curator-lineup-count">📋 ${totalCount} 本選出（音声準備完了 ${readyCount}/${totalCount}）</span>
+      <span class="curator-lineup-count">${RO_ICONS.list} ${totalCount} 本選出（音声準備完了 ${readyCount}/${totalCount}）</span>
       <div class="curator-lineup-pills">
         ${coreCount > 0 ? `<span class="curator-lineup-pill core">Core ×${coreCount}</span>` : ''}
         ${discCount > 0 ? `<span class="curator-lineup-pill discovery">Discovery ×${discCount}</span>` : ''}
@@ -1947,29 +1970,28 @@
 
     if (curatorDaily.shortfall_warning) {
       const warn = document.createElement('div');
-      warn.className = 'curator-status-banner';
-      warn.style.borderColor = 'rgba(255,51,102,0.45)';
-      warn.innerHTML = `<span style="font-size:0.78rem;color:#fda4af;">⚠️ ${escapeHtml(curatorDaily.shortfall_warning)}</span>`;
+      warn.className = 'curator-status-banner curator-warning-banner';
+      warn.innerHTML = `<span class="curator-warning-text">${RO_ICONS.alert} ${escapeHtml(curatorDaily.shortfall_warning)}</span>`;
       curatorDailyList.appendChild(warn);
     }
 
     parts.forEach((part) => {
       const card = document.createElement('article');
-      card.className = 'curator-card';
-
       const pType = part.part_type || 'core';
+      card.className = 'curator-card';
+      card.dataset.partType = pType;
       const badgeText = getCuratorBadgeLabel(part);
 
       // Audio status pill
       const aStatus = part.audio_status || 'pending';
-      let audioBadgeHtml = `<span class="curator-audio-status pending">⏳ 待機中</span>`;
+      let audioBadgeHtml = `<span class="curator-audio-status pending">${RO_ICONS.clock} 待機中</span>`;
       if (aStatus === 'ready') {
         const durText = part.audio_duration_sec ? ` (${formatTime(part.audio_duration_sec)})` : '';
-        audioBadgeHtml = `<span class="curator-audio-status ready">🎧 準備完了${durText}</span>`;
+        audioBadgeHtml = `<span class="curator-audio-status ready">${RO_ICONS.headphones} 準備完了${durText}</span>`;
       } else if (aStatus === 'synthesizing') {
-        audioBadgeHtml = `<span class="curator-audio-status synthesizing">⏳ 合成中...</span>`;
+        audioBadgeHtml = `<span class="curator-audio-status synthesizing">${RO_ICONS.clock} 合成中...</span>`;
       } else if (aStatus === 'failed') {
-        audioBadgeHtml = `<span class="curator-audio-status failed">⚠️ 合成失敗</span>`;
+        audioBadgeHtml = `<span class="curator-audio-status failed">${RO_ICONS.alert} 合成失敗</span>`;
       } else if (aStatus === 'expired') {
         audioBadgeHtml = `<span class="curator-audio-status expired">期限切れ(再合成可)</span>`;
       }
@@ -1991,10 +2013,10 @@
       const sourceHtml = `
         <div class="curator-source-meta">
           <span class="curator-free-badge">✓ ${escapeHtml(accessLabel)}</span>
-          <span>📰 ${escapeHtml(src.source_name || '不明')}</span>
-          ${src.author && src.author !== '記載なし' ? `<span>✍️ ${escapeHtml(src.author)}</span>` : ''}
-          ${src.published_at && src.published_at !== '記載なし' ? `<span>📅 ${escapeHtml(src.published_at)}</span>` : ''}
-          ${src.url ? `<a href="${escapeHtml(src.url)}" target="_blank" rel="noopener" class="curator-source-link">🔗 原文を開く</a>` : ''}
+          <span class="curator-meta-item">${RO_ICONS.news} ${escapeHtml(src.source_name || '不明')}</span>
+          ${src.author && src.author !== '記載なし' ? `<span class="curator-meta-item">${RO_ICONS.pen} ${escapeHtml(src.author)}</span>` : ''}
+          ${src.published_at && src.published_at !== '記載なし' ? `<span class="curator-meta-item">${RO_ICONS.calendar} ${escapeHtml(src.published_at)}</span>` : ''}
+          ${src.url ? `<a href="${escapeHtml(src.url)}" target="_blank" rel="noopener" class="curator-source-link">${RO_ICONS.link} 原文を開く</a>` : ''}
         </div>
       `;
 
@@ -2011,7 +2033,7 @@
           <div class="curator-scores-box">
             <div class="curator-score-headline">
               <span>7軸加重スコア: ${part.weighted_score !== null ? Number(part.weighted_score).toFixed(2) : '-'} / 5.00</span>
-              <span style="color:var(--text-muted);font-weight:600;">適合 ${part.interest_fit ?? '-'} / 新規 ${part.novelty ?? '-'}</span>
+              <span class="curator-score-sub">適合 ${part.interest_fit ?? '-'} / 新規 ${part.novelty ?? '-'}</span>
             </div>
             <div class="curator-axes-grid">${axesPills}</div>
           </div>
@@ -2060,11 +2082,11 @@
             ${enqueueBtnLabel}
           </button>
           <button type="button" class="btn-curator-matrix ${part.sent_to_matrix_note ? 'sent' : ''}" data-action="curator-matrix">
-            ${part.sent_to_matrix_note ? '✅ Matrix済' : '📝 Matrix Note'}
+            ${part.sent_to_matrix_note ? `${RO_ICONS.check} Matrix済` : `${RO_ICONS.note} Matrix Note`}
           </button>
         </div>
         <div class="curator-feedback-box">
-          <div class="curator-fb-title">📝 フィードバック（Core 推薦の学習に反映 / Wild Card には非適用）</div>
+          <div class="curator-fb-title">${RO_ICONS.note} フィードバック（Core 推薦の学習に反映 / Wild Card には非適用）</div>
           <div class="curator-rating-row">${ratingBtnsHtml}</div>
           <div class="curator-reason-row">${reasonChipsHtml}</div>
           <div class="curator-memo-row">
@@ -2078,7 +2100,7 @@
       const enqueueBtn = card.querySelector('[data-action="enqueue"]');
       enqueueBtn.addEventListener('click', async () => {
         enqueueBtn.disabled = true;
-        enqueueBtn.textContent = '⏳ キューに追加中...';
+        enqueueBtn.innerHTML = `${RO_ICONS.clock} キューに追加中...`;
         try {
           const res = await fetch('/api/curator/enqueue', {
             method: 'POST',
@@ -2116,7 +2138,7 @@
             return;
           }
           curatorMatrixBtn.disabled = true;
-          curatorMatrixBtn.textContent = '⏳ 送信中...';
+          curatorMatrixBtn.innerHTML = `${RO_ICONS.clock} 送信中...`;
           try {
             const res = await fetch('/api/curator/send-to-matrix-note', {
               method: 'POST',
@@ -2131,12 +2153,12 @@
             part.sent_to_matrix_note = true;
             part.matrix_note_id = data.note_id || part.matrix_note_id;
             curatorMatrixBtn.classList.add('sent');
-            curatorMatrixBtn.textContent = '✅ Matrix済';
+            curatorMatrixBtn.innerHTML = `${RO_ICONS.check} Matrix済`;
             showToast(data.already_sent ? 'すでに Matrix Note へ送信済みです' : '📝 Matrix Note へメモを送信しました！');
           } catch (err) {
             showToast(`エラー: ${err.message}`);
             curatorMatrixBtn.disabled = false;
-            curatorMatrixBtn.textContent = '📝 Matrix Note';
+            curatorMatrixBtn.innerHTML = `${RO_ICONS.note} Matrix Note`;
           }
         });
       }
@@ -2220,7 +2242,7 @@
       ${
         newSources.length > 0
           ? `<div>
-               <div class="log-subblock-title">🌐 新規発見ソース</div>
+               <div class="log-subblock-title">${RO_ICONS.globe} 新規発見ソース</div>
                <ul class="log-bullet-list">${newSources.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>
              </div>`
           : ''
@@ -2228,7 +2250,7 @@
       ${
         nextQs.length > 0
           ? `<div>
-               <div class="log-subblock-title">💡 次回調査したい問い</div>
+               <div class="log-subblock-title">${RO_ICONS.bulb} 次回調査したい問い</div>
                <ul class="log-bullet-list">${nextQs.map((q) => `<li>${escapeHtml(q)}</li>`).join('')}</ul>
              </div>`
           : ''
@@ -2260,12 +2282,12 @@
       card.innerHTML = `
         <div class="log-candidate-top">
           <span class="log-status-badge ${badgeCls}">${escapeHtml(badgeLabel)}</span>
-          <span style="font-size:0.72rem;color:var(--text-muted);">${escapeHtml(c.source_name || '')}</span>
+          <span class="log-cand-source">${escapeHtml(c.source_name || '')}</span>
         </div>
         <div class="log-cand-title">${escapeHtml(c.title || '無題')}</div>
         <div class="log-cand-reason">${escapeHtml(c.reason || '')}</div>
         <div class="log-cand-actions">
-          ${c.url ? `<a href="${escapeHtml(c.url)}" target="_blank" rel="noopener" class="curator-source-link">🔗 元記事</a>` : '<span></span>'}
+          ${c.url ? `<a href="${escapeHtml(c.url)}" target="_blank" rel="noopener" class="curator-source-link">${RO_ICONS.link} 元記事</a>` : '<span></span>'}
           ${canPick ? `<button type="button" class="btn-pick-candidate">＋ 自分で聴く</button>` : ''}
         </div>
       `;
@@ -2274,7 +2296,7 @@
       if (pickBtn) {
         pickBtn.addEventListener('click', async () => {
           pickBtn.disabled = true;
-          pickBtn.textContent = '⏳ 投入中...';
+          pickBtn.innerHTML = `${RO_ICONS.clock} 投入中...`;
           try {
             const res = await fetch('/api/curator/pick-candidate', {
               method: 'POST',

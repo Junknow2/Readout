@@ -4,34 +4,54 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>Readout - ランナー専用音声キュレーター</title>
-  
+
   <!-- PWA & Mobile Meta Tags -->
-  <meta name="theme-color" content="#0A0A0E">
+  <meta name="theme-color" content="#0B0F19">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Readout">
   <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
-  
+
   <!-- Stylesheet -->
-  <link rel="stylesheet" href="/static/css/style.css?v=15">
+  <link rel="stylesheet" href="/static/css/style.css?v=16">
 </head>
 <body>
   <div class="app-container">
     <!-- Header -->
     <header class="app-header">
-      <div class="brand">
-        <img src="/static/icons/icon-192.png" alt="Logo" class="brand-icon">
-        <span class="brand-title">Readout</span>
+      <div class="brand" aria-label="Readout">
+        <svg class="brand-logo-svg" width="192" height="24" viewBox="0 0 192 24" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Readout">
+          <g transform="translate(2, 1)">
+            <polygon points="3,1 17,1 19,3 19,21 10,16 1,21 1,3" fill="#131C2E" stroke="#38BDF8" stroke-width="1.35" stroke-linejoin="miter"/>
+            <polygon points="3,1 10,1 10,16 1,21 1,3" fill="#1E3A8A" fill-opacity="0.62"/>
+            <rect x="5.5" y="8" width="1.6" height="5.2" fill="#38BDF8"/>
+            <rect x="9.2" y="5.8" width="1.6" height="7.4" fill="#F1F5F9"/>
+            <rect x="12.9" y="7.2" width="1.6" height="6" fill="#38BDF8"/>
+            <rect x="9.2" y="3.5" width="1.6" height="1.5" fill="#A3E635"/>
+          </g>
+          <g transform="translate(27, 5)" fill="#F1F5F9">
+            <path fill-rule="evenodd" d="M0 0 H10.2 L12.5 2.3 V5.8 L10.2 8 H7.8 L12.8 14 H9.2 L4.5 8.2 H2.8 V14 H0 Z M2.8 2.6 V5.6 H9 L9.8 4.8 V3.4 L9 2.6 Z"/>
+            <path d="M16 0 H27 V2.7 H18.8 V5.6 H25.4 V8.2 H18.8 V11.3 H27 V14 H16 Z"/>
+            <path fill-rule="evenodd" d="M34.8 0 H38.2 L43.2 14 H40.1 L39 10.9 H34 L32.9 14 H29.8 Z M36.5 3.6 L34.8 8.3 H38.2 Z"/>
+            <path fill-rule="evenodd" d="M46 0 H55.6 L58.2 2.6 V11.4 L55.6 14 H46 Z M48.8 2.7 V11.3 H54.4 L55.4 10.3 V3.7 L54.4 2.7 Z"/>
+            <path fill-rule="evenodd" d="M64 0 H71.5 L74 2.5 V11.5 L71.5 14 H64 L61.5 11.5 V2.5 Z M64.3 3.6 V10.4 L65.2 11.3 H70.3 L71.2 10.4 V3.6 L70.3 2.7 H65.2 Z"/>
+            <path d="M77.3 0 H80.1 V10.3 L81.1 11.3 H85.7 L86.7 10.3 V0 H89.5 V11.5 L87 14 H79.8 L77.3 11.5 Z"/>
+            <path d="M92.2 0 H104.2 V2.7 H99.6 V14 H96.8 V2.7 H92.2 Z"/>
+          </g>
+          <text class="brand-tag-audio" x="138" y="16" font-family="JetBrains Mono, Cascadia Code, SF Mono, BIZ UDGothic, monospace" font-size="11" font-weight="600" fill="#38BDF8" letter-spacing="0.02em">[AUDIO]</text>
+        </svg>
+        <span class="sr-only">Readout</span>
       </div>
       <div class="header-actions">
         <button id="btn-bookmarklet" class="btn-icon-small" title="ワンクリック登録ブックマークレット">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          <svg class="ro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M19 21l-7-5-7 5V4h14z"/></svg>
           ブックマークレット
         </button>
         <button id="btn-rss" class="btn-icon-small" title="Pocket Casts 用 RSS フィード URL をコピー">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
+          <svg class="ro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><rect x="4" y="18" width="2.2" height="2.2" fill="currentColor" stroke="none"/></svg>
           Podcast RSS
         </button>
         <span id="network-badge" class="status-badge online">ONLINE</span>
@@ -41,15 +61,21 @@
     <!-- View Switcher Tabs -->
     <nav class="view-tabs" role="tablist">
       <button id="tab-btn-queue" class="tab-btn active" role="tab" aria-selected="true" data-tab="queue">
-        <span class="tab-icon">🎧</span>
+        <span class="tab-icon" aria-hidden="true">
+          <svg class="ro-icon ro-icon-tab" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3z"/><path d="M3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>
+        </span>
         <span class="tab-label">再生キュー</span>
       </button>
       <button id="tab-btn-curator" class="tab-btn" role="tab" aria-selected="false" data-tab="curator">
-        <span class="tab-icon">✨</span>
+        <span class="tab-icon" aria-hidden="true">
+          <svg class="ro-icon ro-icon-tab" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><polygon points="12 2 14.9 9.1 22 12 14.9 14.9 12 22 9.1 14.9 2 12 9.1 9.1 12 2"/></svg>
+        </span>
         <span class="tab-label">Curator</span>
       </button>
       <button id="tab-btn-add" class="tab-btn" role="tab" aria-selected="false" data-tab="add">
-        <span class="tab-icon">📥</span>
+        <span class="tab-icon" aria-hidden="true">
+          <svg class="ro-icon ro-icon-tab" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><path d="M21 15v4H3v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </span>
         <span class="tab-label">追加 (URL/PDF)</span>
       </button>
     </nav>
@@ -57,7 +83,7 @@
     <!-- TAB 1: Running Queue & High-Contrast Player -->
     <div id="pane-queue" class="tab-pane active" role="tabpanel">
       <!-- Main High-Contrast Player -->
-      <section class="player-card">
+      <section class="player-card reticle">
         <div class="player-header">
           <div class="track-info">
             <span class="track-tag" id="track-status-tag">NOW PLAYING</span>
@@ -82,29 +108,29 @@
         <div class="player-controls">
           <!-- 10s Backward -->
           <button id="btn-seek-back" class="ctrl-btn ctrl-btn-seek" title="10秒戻る">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
             <span>-10s</span>
           </button>
 
           <!-- Previous Track -->
           <button id="btn-prev" class="ctrl-btn ctrl-btn-step" title="前のトラック">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
           </button>
 
           <!-- Giant Play/Pause -->
           <button id="btn-play-pause" class="ctrl-btn ctrl-btn-play" title="再生 / 一時停止">
-            <svg id="icon-play" width="38" height="38" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-            <svg id="icon-pause" width="38" height="38" viewBox="0 0 24 24" fill="currentColor" style="display:none;"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+            <svg id="icon-play" width="34" height="34" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            <svg id="icon-pause" width="34" height="34" viewBox="0 0 24 24" fill="currentColor" style="display:none;" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
           </button>
 
           <!-- Next Track -->
           <button id="btn-next" class="ctrl-btn ctrl-btn-step" title="次のトラック">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
           </button>
 
           <!-- 30s Forward -->
           <button id="btn-seek-forward" class="ctrl-btn ctrl-btn-seek" title="30秒進む">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             <span>+30s</span>
           </button>
         </div>
@@ -126,7 +152,7 @@
         <div id="queue-list" class="queue-list">
           <div class="queue-empty">
             <p class="queue-empty-title">キューは空です</p>
-            <p>「📥 追加」タブからURLやPDFを登録するか、Curator から追加してください。</p>
+            <p>「<svg class="ro-icon ro-icon-inline" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M21 15v4H3v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="3" x2="12" y2="15"/></svg> 追加」タブからURLやPDFを登録するか、Curator から追加してください。</p>
           </div>
         </div>
       </section>
@@ -138,13 +164,18 @@
       <section class="curator-toolbar-card">
         <div class="curator-toolbar-row">
           <div class="curator-date-wrap">
-            <label for="curator-date-select" class="curator-date-label">📅 日付</label>
+            <label for="curator-date-select" class="curator-date-label">
+              <svg class="ro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="3" y="4" width="18" height="17"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              日付
+            </label>
             <select id="curator-date-select" class="curator-date-select">
               <option value="">最新</option>
             </select>
           </div>
           <button id="btn-curator-run" class="btn-curator-run" title="既存セットを消さずに新しい9本を追加生成（事前音声化付き）">
-            <span class="run-icon">⚡</span>
+            <span class="run-icon" aria-hidden="true">
+              <svg class="ro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            </span>
             <span>もう1セット追加</span>
           </button>
         </div>
@@ -176,7 +207,7 @@
         <div id="curator-daily-list" class="curator-cards-list">
           <div class="queue-empty">
             <p class="queue-empty-title">キュレーション結果がありません</p>
-            <p>「⚡ もう1セット追加」を押すか、毎日 03:00 の自動生成をお待ちください。</p>
+            <p>「<svg class="ro-icon ro-icon-inline" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> もう1セット追加」を押すか、毎日 03:00 の自動生成をお待ちください。</p>
           </div>
         </div>
       </div>
@@ -193,16 +224,19 @@
       <!-- Primary: PDF Upload Hero Card -->
       <section class="add-section-card">
         <div class="add-section-header">
-          <h2 class="add-section-title">📄 PDF ファイルを音声化</h2>
+          <h2 class="add-section-title">
+            <svg class="ro-icon ro-icon-accent" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M14 2H6v20h12V8z"/><polyline points="14 2 14 8 18 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="15" y2="17"/></svg>
+            PDF ファイルを音声化
+          </h2>
           <p class="add-section-desc">学術論文・レポート・調査資料などの PDF を Gemini が構造理解して日本語ナレーション音声に変換します。</p>
         </div>
-        <div class="pdf-upload-card" id="pdf-dropzone">
+        <div class="pdf-upload-card reticle" id="pdf-dropzone">
           <input type="file" id="pdf-file-input" accept="application/pdf,.pdf" style="display: none;">
           <div class="pdf-upload-content" id="pdf-upload-trigger">
             <div class="pdf-upload-icon-wrap">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+                <path d="M14 2H6v20h12V8z"></path>
+                <polyline points="14 2 14 8 18 8"></polyline>
                 <line x1="12" y1="18" x2="12" y2="12"></line>
                 <polyline points="9 15 12 12 15 15"></polyline>
               </svg>
@@ -211,7 +245,10 @@
               <span class="pdf-upload-main">PDF をドラッグ＆ドロップ</span>
               <span class="pdf-upload-sub">またはタップして端末からファイルを選択（最大 50MB）</span>
             </div>
-            <button type="button" class="btn-pdf-browse" id="btn-pdf-browse">📁 ファイルを選択</button>
+            <button type="button" class="btn-pdf-browse" id="btn-pdf-browse">
+              <svg class="ro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+              ファイルを選択
+            </button>
           </div>
         </div>
       </section>
@@ -219,18 +256,24 @@
       <!-- Secondary: Web Article / PDF URL Direct Input -->
       <section class="add-section-card">
         <div class="add-section-header">
-          <h2 class="add-section-title">🔗 Web 記事 / PDF URL を直接追加</h2>
+          <h2 class="add-section-title">
+            <svg class="ro-icon ro-icon-accent" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            Web 記事 / PDF URL を直接追加
+          </h2>
           <p class="add-section-desc">ブログ記事・ニュース・PDF 直リンクの URL をペーストして再生キューへ投入します。</p>
         </div>
         <div class="url-form-card">
           <input type="url" id="url-input" class="url-input" placeholder="https://example.com/article または .pdf" autocomplete="off">
           <button id="btn-add-url" class="btn-add">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
             追加
           </button>
         </div>
         <div class="quick-tip-row">
-          <span>🔖 PCブラウザ閲覧中の記事を1クリック登録:</span>
+          <span>
+            <svg class="ro-icon ro-icon-inline" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M19 21l-7-5-7 5V4h14z"/></svg>
+            PCブラウザ閲覧中の記事を1クリック登録:
+          </span>
           <button id="btn-bookmarklet-tip" class="link-btn-text">ブックマークレットを使う</button>
         </div>
       </section>
@@ -239,10 +282,12 @@
 
   <!-- Bookmarklet Modal -->
   <div id="modal-bookmarklet" class="modal-backdrop" style="display: none;">
-    <div class="modal-card">
+    <div class="modal-card reticle">
       <div class="modal-header">
         <div class="modal-title-wrap">
-          <span class="modal-icon">🔖</span>
+          <span class="modal-icon" aria-hidden="true">
+            <svg class="ro-icon ro-icon-accent" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><path d="M19 21l-7-5-7 5V4h14z"/></svg>
+          </span>
           <h3 class="modal-title">ワンクリック登録ブックマークレット</h3>
         </div>
         <button id="modal-close" class="modal-close-btn" aria-label="閉じる">&times;</button>
@@ -257,7 +302,8 @@
           <p class="bookmarklet-instruction">下のボタンをブラウザの「ブックマークバー」にドラッグ＆ドロップしてください：</p>
           <div class="bookmarklet-drag-wrap">
             <a id="bookmarklet-link" href="javascript:(function(){const u=encodeURIComponent(location.href);const t=encodeURIComponent(document.title);const w=window.open('https://readout.nocial.jp/api/bookmarklet?url='+u+'&title='+t,'readout_popup','width=400,height=260,menubar=no,toolbar=no,location=no,status=no');if(w){w.focus();}})();" class="bookmarklet-badge" title="ブックマークバーへドラッグ＆ドロップ">
-              🎧 Readout に追加
+              <svg class="ro-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3z"/><path d="M3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>
+              Readout に追加
             </a>
           </div>
         </div>
@@ -272,7 +318,10 @@
         </div>
 
         <div class="modal-notes">
-          <p class="note-item">⚡ <strong>CSP完全対応:</strong> ポップアップウィンドウ方式を採用しているため、note や GitHub などセキュリティ制限の厳しいサイトでも通信エラーを起こさず確実に登録されます。</p>
+          <p class="note-item">
+            <svg class="ro-icon ro-icon-inline ro-icon-accent" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <strong>CSP完全対応:</strong> ポップアップウィンドウ方式を採用しているため、note や GitHub などセキュリティ制限の厳しいサイトでも通信エラーを起こさず確実に登録されます。
+          </p>
         </div>
       </div>
     </div>
@@ -285,6 +334,6 @@
   <div id="toast" class="toast">メッセージ</div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=15"></script>
+  <script src="/static/js/app.js?v=16"></script>
 </body>
 </html>

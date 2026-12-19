@@ -1,8 +1,9 @@
-const CACHE_NAME = 'readout-v15';
+const CACHE_NAME = 'readout-v16';
 const inFlightAudioCaches = new Set();
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
+  '/static/icon.svg',
   '/static/css/style.css',
   '/static/js/app.js',
   '/static/audio/transition_chime.mp3',

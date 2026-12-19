@@ -5,9 +5,15 @@
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0A0A0E",
-  "theme_color": "#0A0A0E",
+  "background_color": "#0B0F19",
+  "theme_color": "#0B0F19",
   "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
     {
       "src": "/static/icons/icon-192.png",
       "sizes": "192x192",

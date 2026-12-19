@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect x="2" y="2" width="124" height="124" rx="20" fill="#0B0F19" stroke="#1E3A8A" stroke-width="2.5"/>
+  <!-- Corner micro-reticles (shared with Forma family) -->
+  <path d="M18 30V18H30M98 18H110V30M110 98V110H98M30 110H18V98" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="2.5" stroke-linecap="square"/>
+  <!-- Signal Bookmark Motif -->
+  <g transform="translate(30, 22) scale(0.90)">
+    <!-- Beveled Bookmark Body -->
+    <polygon points="8,4 68,4 74,10 74,88 38,66 2,88 2,10" fill="#131C2E" stroke="#38BDF8" stroke-width="4.8" stroke-linejoin="miter"/>
+    <!-- Left Cobalt Facet -->
+    <polygon points="8,4 38,4 38,66 2,88 2,10" fill="#1E3A8A" fill-opacity="0.58"/>
+    <!-- Top Signal Line -->
+    <line x1="14" y1="14" x2="62" y2="14" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="2.6"/>
+    <!-- Three Precision Audio Bars -->
+    <rect x="21" y="34" width="6" height="22" fill="#38BDF8"/>
+    <rect x="35" y="24" width="6" height="32" fill="#F1F5F9"/>
+    <rect x="49" y="31" width="6" height="25" fill="#38BDF8"/>
+    <!-- Live Ready Lime Peak Dot -->
+    <rect x="35" y="17" width="6" height="4" fill="#A3E635"/>
+  </g>
+</svg>
