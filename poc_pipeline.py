@@ -1342,6 +1342,135 @@ AIVISSPEECH_MAX_RETRIES = 3
 AIVISSPEECH_RETRY_BACKOFFS = (1.0, 2.0)
 
 
+TRANSITION_CHIME_PATH = BASE_DIR / "static" / "audio" / "transition_chime.mp3"
+TRANSITION_CHIME_GAP_MS = 350  # Short silence after chime before narration starts (250-400ms)
+TRANSITION_CHIME_VOLUME = 1.0  # Chime is already gently mastered (-22.2 dB mean / -10.5 dB peak)
+TRANSITION_CHIME_FALLBACK_SR = 44100
+
+
+def _probe_audio_stream_params(audio_path: Path) -> tuple[int, int, str]:
+    """
+    Probe (sample_rate, channels, channel_layout) of an audio file via ffprobe.
+    Falls back to (44100, 1, 'mono') on error.
+    """
+    ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
+    try:
+        res = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v", "error",
+                "-select_streams", "a:0",
+                "-show_entries", "stream=sample_rate,channels,channel_layout",
+                "-of", "json",
+                str(audio_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout:
+            streams = (json.loads(res.stdout) or {}).get("streams") or []
+            if streams:
+                s = streams[0]
+                sr = int(s.get("sample_rate") or TRANSITION_CHIME_FALLBACK_SR)
+                ch = int(s.get("channels") or 1)
+                if sr <= 0:
+                    sr = TRANSITION_CHIME_FALLBACK_SR
+                if ch not in (1, 2):
+                    ch = 1
+                cl = "stereo" if ch == 2 else "mono"
+                return sr, ch, cl
+    except Exception:
+        pass
+    return TRANSITION_CHIME_FALLBACK_SR, 1, "mono"
+
+
+def prepend_transition_chime_to_mp3(
+    output_mp3_path: Path,
+    chime_path: Optional[Path] = None,
+    gap_ms: int = TRANSITION_CHIME_GAP_MS,
+    volume: float = TRANSITION_CHIME_VOLUME,
+    bitrate: str = "192k",
+) -> bool:
+    """
+    Decode and prepend the transition chime + short silence gap to the head of an MP3 file
+    using ffmpeg filter_complex concat (never raw byte concatenation).
+    Matches sample rate & channel layout to the narration stream so no pitch/speed/skip issues occur.
+    Safe fallback: if the chime file is missing/unreadable or ffmpeg fails, logs a warning and
+    leaves `output_mp3_path` completely untouched, returning False.
+    """
+    target_path = Path(output_mp3_path)
+    if not target_path.exists() or target_path.stat().st_size == 0:
+        return False
+
+    c_path = Path(chime_path) if chime_path is not None else TRANSITION_CHIME_PATH
+    if not c_path.exists() or c_path.stat().st_size == 0:
+        print(f"  [!] Warning: Transition chime missing or empty at {c_path}; keeping narration without chime.")
+        return False
+
+    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    gap_sec = max(0, int(gap_ms)) / 1000.0
+    sample_rate, _channels, channel_layout = _probe_audio_stream_params(target_path)
+
+    tmp_mp3 = target_path.parent / f".{target_path.stem}_chime_tmp_{os.getpid()}_{int(time.time() * 1000)}.mp3"
+    try:
+        chime_filters = [
+            f"aresample={sample_rate}",
+            f"aformat=sample_fmts=fltp:channel_layouts={channel_layout}",
+        ]
+        if abs(volume - 1.0) > 1e-6:
+            chime_filters.append(f"volume={volume:.3f}")
+        chime_chain = ",".join(chime_filters)
+        body_chain = f"aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts={channel_layout}"
+
+        if gap_sec > 0:
+            filter_complex = (
+                f"[0:a]{chime_chain}[chime];"
+                f"anullsrc=r={sample_rate}:cl={channel_layout},atrim=0:{gap_sec:.3f},aformat=sample_fmts=fltp[gap];"
+                f"[1:a]{body_chain}[body];"
+                f"[chime][gap][body]concat=n=3:v=0:a=1[out]"
+            )
+        else:
+            filter_complex = (
+                f"[0:a]{chime_chain}[chime];"
+                f"[1:a]{body_chain}[body];"
+                f"[chime][body]concat=n=2:v=0:a=1[out]"
+            )
+
+        ff_cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-i", str(c_path),
+            "-i", str(target_path),
+            "-filter_complex", filter_complex,
+            "-map", "[out]",
+            "-codec:a", "libmp3lame",
+            "-ar", str(sample_rate),
+            "-b:a", bitrate,
+            str(tmp_mp3),
+        ]
+        ff_res = subprocess.run(ff_cmd, capture_output=True, text=True, check=False)
+        if ff_res.returncode != 0 or not tmp_mp3.exists() or tmp_mp3.stat().st_size == 0:
+            err_msg = (ff_res.stderr or ff_res.stdout or "empty output").strip()
+            print(f"  [!] Warning: Failed to prepend transition chime via ffmpeg (code {ff_res.returncode}): {err_msg}; keeping narration without chime.")
+            return False
+
+        os.replace(str(tmp_mp3), str(target_path))
+        print(f"  [+] Baked transition chime (+{int(gap_ms)}ms silence, {sample_rate}Hz/{channel_layout}) into {target_path.name}")
+        return True
+    except Exception as e:
+        print(f"  [!] Warning: Unexpected error prepending transition chime ({e}); keeping narration without chime.")
+        return False
+    finally:
+        if tmp_mp3.exists():
+            try:
+                tmp_mp3.unlink()
+            except Exception:
+                pass
+
+
 def _convert_wavs_to_mp3(wav_files: list[Path], output_mp3_path: Path, work_dir: Path) -> None:
     """Concatenate one or more WAV files and encode to 192kbps MP3 via ffmpeg."""
     if not wav_files:
@@ -1612,9 +1741,11 @@ async def generate_speech_async(
     output_path: Path,
     voice: str = DEFAULT_VOICE,
     engine: Optional[str] = None,
+    prepend_chime: bool = True,
 ) -> str:
     """
-    Generate MP3 audio from text and return the actual TTS engine used
+    Generate MP3 audio from text, bake the transition chime (+ short silence) into the head
+    of the generated MP3, and return the actual TTS engine used
     ("aivisspeech", "voicepeak", or "edge_tts").
     Default fallback chain: AivisSpeech -> VOICEPEAK -> Edge-TTS ('ja-JP-NanamiNeural').
     """
@@ -1622,24 +1753,32 @@ async def generate_speech_async(
     if voice and voice.startswith("ja-JP-"):
         chosen_engine = "edge_tts"
 
+    used_engine: Optional[str] = None
+
     if chosen_engine == "aivisspeech":
         try:
             await generate_speech_aivisspeech(text, output_path)
-            return "aivisspeech"
+            used_engine = "aivisspeech"
         except Exception as e:
             print(f"  [!] AivisSpeech synthesis failed ({e}). Automatically falling back to VOICEPEAK ({voice or DEFAULT_VOICE})...")
             chosen_engine = "voicepeak"
 
-    if chosen_engine == "voicepeak":
+    if used_engine is None and chosen_engine == "voicepeak":
         try:
             await generate_speech_voicepeak(text, output_path, narrator=voice or DEFAULT_VOICE)
-            return "voicepeak"
+            used_engine = "voicepeak"
         except Exception as e:
             print(f"  [!] VOICEPEAK synthesis failed ({e}). Automatically falling back to Edge-TTS ({FALLBACK_EDGE_VOICE})...")
 
-    edge_voice = voice if (voice and voice.startswith("ja-JP-")) else FALLBACK_EDGE_VOICE
-    await generate_speech_edge_tts(text, output_path, voice=edge_voice)
-    return "edge_tts"
+    if used_engine is None:
+        edge_voice = voice if (voice and voice.startswith("ja-JP-")) else FALLBACK_EDGE_VOICE
+        await generate_speech_edge_tts(text, output_path, voice=edge_voice)
+        used_engine = "edge_tts"
+
+    if prepend_chime:
+        await asyncio.to_thread(prepend_transition_chime_to_mp3, Path(output_path))
+
+    return used_engine
 
 
 def run_pipeline(url: str, output_mp3_path: Path, voice: str = DEFAULT_VOICE, model: str = DEFAULT_MODEL, max_pages: int = 10, engine: str = DEFAULT_TTS_ENGINE) -> dict:

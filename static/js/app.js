@@ -11,15 +11,13 @@
   let currentTrackId = null;
   let currentTrackItem = null;
   let isPlaying = false;
-  let isPlayingTransitionChime = false;
-  let pendingNextTrackId = null;
   let userPaused = false;
   let lastPositionStateSyncAt = 0;
   let playAttemptSeq = 0;
   let stallRecoveryTimer = null;
   let stallRecoveryCount = 0;
   let mediaSessionHandlersBound = false;
-  const CACHE_NAME = 'readout-v16';
+  const CACHE_NAME = 'readout-v17';
   const MEDIA_SESSION_POS_THROTTLE_MS = 1000;
   const STALL_RECOVERY_DELAY_MS = 6000;
   const MAX_STALL_RECOVERIES_PER_TRACK = 3;
@@ -29,7 +27,6 @@
   let flushPendingListenedPromise = null;
   let lastFlushTriggerAt = 0;
   let fetchQueueSeq = 0;
-  const TRANSITION_CHIME_URL = '/static/audio/transition_chime.mp3';
   let cachedAudioUrls = new Set();
   const speeds = [1.0, 1.25, 1.5, 2.0];
   let currentSpeedIdx = 0;
@@ -507,7 +504,7 @@
       }
 
       // If nothing is loaded yet and we are on unread queue, set up the first ready item
-      if (!currentTrackId && !isPlayingTransitionChime && queueFilter === 'unread' && queue.length > 0) {
+      if (!currentTrackId && queueFilter === 'unread' && queue.length > 0) {
         const firstReady = queue.findIndex(it => it.status === 'ready');
         if (firstReady !== -1) {
           loadTrack(firstReady, false);
@@ -811,7 +808,6 @@
       userPaused ||
       audio.paused ||
       audio.ended ||
-      isPlayingTransitionChime ||
       !currentTrackId ||
       !audio.src
     ) {
@@ -829,7 +825,6 @@
       if (
         userPaused ||
         audio.ended ||
-        isPlayingTransitionChime ||
         currentTrackId !== trackedId ||
         !audio.src
       ) {
@@ -887,8 +882,6 @@
     const fromBackgroundTransition = !!options.fromBackgroundTransition;
     clearStallRecoveryState(true);
     playAttemptSeq += 1;
-    isPlayingTransitionChime = false;
-    pendingNextTrackId = null;
     currentIndex = index;
     currentTrackId = item.id;
     currentTrackItem = item;
@@ -926,8 +919,6 @@
     userPaused = true;
     playAttemptSeq += 1;
     clearStallRecoveryState(true);
-    isPlayingTransitionChime = false;
-    pendingNextTrackId = null;
     currentIndex = -1;
     currentTrackId = null;
     currentTrackItem = null;
@@ -1031,48 +1022,6 @@
     showToast(`再生速度: ${btnSpeed.textContent}`);
   }
 
-  function playTransitionChimeThenTrack(nextTrackId) {
-    if (!nextTrackId) return;
-
-    // In background, skip the transition chime to avoid 2-step audio.src swap that Android Chrome can suspend
-    if (document.hidden || document.visibilityState !== 'visible') {
-      const directIdx = queue.findIndex(it => it.id === nextTrackId && isItemPlayable(it));
-      if (directIdx !== -1) {
-        loadTrack(directIdx, true, { fromBackgroundTransition: true });
-      } else {
-        isPlaying = false;
-        updatePlayPauseUI();
-        syncMediaSessionPlaybackState('none');
-      }
-      return;
-    }
-
-    userPaused = false;
-    clearStallRecoveryState(true);
-    isPlayingTransitionChime = true;
-    pendingNextTrackId = nextTrackId;
-    audio.src = TRANSITION_CHIME_URL;
-    audio.playbackRate = 1.0;
-    audio.play().then(() => {
-      isPlaying = true;
-      updatePlayPauseUI();
-      syncMediaSessionPlaybackState('playing');
-    }).catch((err) => {
-      console.warn('Transition chime playback failed, advancing directly:', err);
-      const targetId = pendingNextTrackId;
-      isPlayingTransitionChime = false;
-      pendingNextTrackId = null;
-      const idx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
-      if (idx !== -1) {
-        loadTrack(idx, true, { fromBackgroundTransition: document.hidden });
-      } else {
-        isPlaying = false;
-        updatePlayPauseUI();
-        syncMediaSessionPlaybackState('none');
-      }
-    });
-  }
-
   async function autoMarkTrackListened(itemId) {
     if (!itemId) return;
     addPendingListenedId(itemId);
@@ -1090,7 +1039,7 @@
     isPlaying = true;
     updatePlayPauseUI();
     syncMediaSessionPlaybackState('playing');
-    if (!isPlayingTransitionChime && currentIndex >= 0) {
+    if (currentIndex >= 0) {
       precacheUpcomingAudio(currentIndex, 2);
     }
   });
@@ -1104,7 +1053,6 @@
   });
 
   audio.addEventListener('pause', () => {
-    if (isPlayingTransitionChime) return;
     isPlaying = false;
     updatePlayPauseUI();
     clearStallRecoveryState();
@@ -1115,7 +1063,6 @@
   });
 
   audio.addEventListener('loadedmetadata', () => {
-    if (isPlayingTransitionChime) return;
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
       timeDuration.textContent = formatTime(audio.duration);
     }
@@ -1123,7 +1070,6 @@
   });
 
   audio.addEventListener('durationchange', () => {
-    if (isPlayingTransitionChime) return;
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
       timeDuration.textContent = formatTime(audio.duration);
     }
@@ -1131,12 +1077,10 @@
   });
 
   audio.addEventListener('ratechange', () => {
-    if (isPlayingTransitionChime) return;
     syncMediaSessionPositionState(true);
   });
 
   audio.addEventListener('seeked', () => {
-    if (isPlayingTransitionChime) return;
     syncMediaSessionPositionState(true);
   });
 
@@ -1154,7 +1098,7 @@
 
   // Progress Bar & Throttled MediaSession Position Sync
   audio.addEventListener('timeupdate', () => {
-    if (isPlayingTransitionChime || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
     const percent = (audio.currentTime / audio.duration) * 100;
     progressFill.style.width = `${percent}%`;
     timeCurrent.textContent = formatTime(audio.currentTime);
@@ -1162,21 +1106,6 @@
   });
 
   audio.addEventListener('error', () => {
-    if (isPlayingTransitionChime) {
-      const targetId = pendingNextTrackId;
-      isPlayingTransitionChime = false;
-      pendingNextTrackId = null;
-      const idx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
-      if (idx !== -1) {
-        loadTrack(idx, true, { fromBackgroundTransition: document.hidden });
-      } else {
-        isPlaying = false;
-        updatePlayPauseUI();
-        syncMediaSessionPlaybackState('none');
-      }
-      return;
-    }
-
     if (!userPaused && currentTrackId && audio.src && stallRecoveryCount < MAX_STALL_RECOVERIES_PER_TRACK) {
       scheduleStallRecovery('error');
     } else {
@@ -1188,22 +1117,6 @@
 
   audio.addEventListener('ended', () => {
     clearStallRecoveryState();
-
-    // 1. If the short transition chime just finished, start the queued next article immediately
-    if (isPlayingTransitionChime) {
-      const targetId = pendingNextTrackId;
-      isPlayingTransitionChime = false;
-      pendingNextTrackId = null;
-      const nextIdx = targetId ? queue.findIndex(it => it.id === targetId && isItemPlayable(it)) : -1;
-      if (nextIdx !== -1) {
-        loadTrack(nextIdx, true, { fromBackgroundTransition: document.hidden });
-      } else {
-        isPlaying = false;
-        updatePlayPauseUI();
-        syncMediaSessionPlaybackState('none');
-      }
-      return;
-    }
 
     isPlaying = false;
     updatePlayPauseUI();
@@ -1229,7 +1142,7 @@
       }
     }
 
-    // 2. Auto-mark finished unread track as listened (既読) and update local UI immediately
+    // 1. Auto-mark finished unread track as listened (既読) and update local UI immediately
     let removedFromView = false;
     if (finishedId && (!finishedItem || finishedItem.status !== 'listened')) {
       if (finishedItem) {
@@ -1245,20 +1158,18 @@
       autoMarkTrackListened(finishedId);
     }
 
-    // 3. Auto-advance to next ready track (skip chime in background to avoid 2-step src swap)
+    // 2. Auto-advance directly to next ready track (transition chime is baked into the head of each track MP3)
     if (nextItem) {
       currentTrackId = nextItem.id;
       currentTrackItem = nextItem;
       currentIndex = queue.findIndex(it => it.id === nextItem.id);
       renderQueue();
-      if (document.hidden || document.visibilityState !== 'visible') {
-        if (currentIndex !== -1) {
-          loadTrack(currentIndex, true, { fromBackgroundTransition: true });
-        } else {
-          syncMediaSessionPlaybackState('none');
-        }
+      if (currentIndex !== -1) {
+        loadTrack(currentIndex, true, {
+          fromBackgroundTransition: document.hidden || document.visibilityState !== 'visible',
+        });
       } else {
-        playTransitionChimeThenTrack(nextItem.id);
+        syncMediaSessionPlaybackState('none');
       }
     } else if (removedFromView) {
       resetPlayer();
@@ -1290,7 +1201,6 @@
 
   function syncMediaSessionPositionState(force = false) {
     if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') return;
-    if (isPlayingTransitionChime) return;
     const now = Date.now();
     if (!force && now - lastPositionStateSyncAt < MEDIA_SESSION_POS_THROTTLE_MS) return;
 

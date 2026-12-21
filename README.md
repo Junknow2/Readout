@@ -36,11 +36,11 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - **Precision Editorial Audio デザインシステム（`DESIGN.md` / v16）**: `jp-craft-ui`（日本語ゴシック固定・`serif` 禁止・WCAG AA 4.5:1+・最小 `11px`・`tabular-nums`・囲み枠 ≤ 2 層）および Forma の Precision Cyber 思想に基づく刷新。`#0B0F19` マイクログリッド背景、`#111827` / `#131C2E` 面、`#1E3A8A` コバルト構造線、シアン `#38BDF8`（再生中・シークバー・フォーカス）・ライム `#A3E635`（`ONLINE`・準備完了・オフライン済）・オレンジ `#F97316`（注意・失敗シグナル）の小面積アクセント、シャープ角丸（`4〜6px`）、選択的 L 字照準ブラケット、カスタム SVG ロゴ **Signal Bookmark**（ヘッダー横組み `READOUT [AUDIO]` ＆ `static/icon.svg` / `icon-192.png` / `icon-512.png`）、および全 UI 絵文字の `1.5px` 単色線画 SVG 統一を適用（既存 UI 文言は完全保持）。
    - **大型タッチUI**: 揺れや手袋着用時でも誤タップしない特大再生ボタン（高コントラスト `#38BDF8` ソリッド・常時グローなし）、10秒戻し（-10s）/ 30秒送り（+30s）ボタン。
    - **再生速度変更**: 1.0x / 1.25x / 1.5x / 2.0x をワンタップ切り替え。
-   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v16`）**:
+   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v17`）**:
      - 静的アセットキャッシュに加え、再生開始・トラック読込時に現在トラック＋次トラック最大 2 件を優先的に CacheStorage へ先読みキャッシュ（`CACHE_AUDIO` 重複排除対応）。
      - 地下鉄や電波圏外のランニングコースでもキャッシュから途切れず再生可能。
      - CacheStorage からの Range リクエスト（206 Partial Content、末尾バイト範囲およびクランプ対応）ハンドリングを実装。
-     - バックグラウンド時（`document.hidden === true`）のトラック終了時はチャイム経由の 2 段階 `audio.src` 差し替えを回避し、直接次の再生可能トラックへ遷移（フォアグラウンド時は従来どおり記事間チャイム再生）。
+     - 記事間チャイム（`static/audio/transition_chime.mp3`）はバックエンドで各番組 MP3 の冒頭へ焼き込む仕様のため、フロントエンドではフォアグラウンド／バックグラウンド問わず常に次トラックへ直接遷移し、二重鳴りおよび 2 段階 `audio.src` 差し替えによるバックグラウンド中断リスクを解消。
      - `stalled` / `waiting` 停滞時やバックグラウンド切替直後の `audio.play()` 一時エラーに対する回数制限付き安全リカバリ、およびフォアグラウンド復帰時（`visibilitychange`）の UI・再生状態同期を実装。
    - **MediaSession API 完全連動**:
      - Android / Pixel のロック画面ウィジェット、通知コントロール、および骨伝導イヤホン（Shokz等）の物理ボタン（`play`, `pause`, `seekbackward`, `seekforward`, `previoustrack`, `nexttrack`, `seekto`）と同期。
@@ -57,7 +57,7 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - **文脈読みの活用 ＆ チャンク合成**: AivisSpeech 送信時は `sanitize_script_for_tts()`（Markdown 記号除去・改行/空白正規化のみ）を適用し、VOICEPEAK 専用の `katakanize_english_for_voicepeak()` / `normalize_numbers_for_tts()` は適用せず AivisSpeech 本来の文脈読み（`AI` / `API` / `GDP` / `SaaS` 等の自然な英語・略語表記や「4月1日」「10分」「十分」等）を活用。文境界で 140 文字前後へ自動分割し、排他ロック `_AIVISSPEECH_LOCK` 下で `/audio_query` ➜ プリセット上書き ➜ `/synthesis` をチャンク単位リトライ付きで実行。
    - **VOICEPEAK（女性2）フォールバック用安定化・英字略語カタカナ化・漢数字/読み分け正規化**: VOICEPEAK へフォールバック（または `TTS_ENGINE=voicepeak` 指定）した際は、120 文字チャンク分割・クールダウン（0.4 秒）・リトライ（最大 3 回、1.5 秒→3 秒バックオフ）に加え、VOICEPEAK 専用の `katakanize_english_for_voicepeak()`（英字略語の安全ネットカタカナ変換）および `normalize_numbers_for_tts()` / `normalize_jubun_for_tts()`（「十分（じゅうぶん / じゅっぷん）」・分数「1/10・10分の1」の読み分けおよび年号・数値・連続漢数字・全角数字の漢数字正規化）を自動適用（画面表示用テキストは自然な英語表記・算用数字・漢字のまま保持）。
    - **記事公開日の冒頭読み上げ**: Web記事（`<meta>` / JSON-LD / `<time>`）、PDF（`CreationDate`）、Curator 記事から公開日（`published_at`）を自動抽出し、有効な日付がある場合はタイトル直後に「`{YYYY}年{M}月{D}日の記事です。`」（年月のみの場合は「`{YYYY}年{M}月の記事です。`」）を自動挿入（不明時は省略）。
-   - **ffmpeg concat 192kbps エンコード**: 生成されたチャンク WAV 群を共通ヘルパー `_convert_wavs_to_mp3()`（ffmpeg concat demuxer）で無劣化・シームレスに結合し、192kbps MP3 として高速エンコード。作業後の一時ファイルは自動安全消去。
+   - **ffmpeg concat 192kbps エンコード ＆ 冒頭チャイム焼き込み**: 生成されたチャンク WAV 群を共通ヘルパー `_convert_wavs_to_mp3()`（ffmpeg concat demuxer）で無劣化・シームレスに結合し 192kbps MP3 として高速エンコード。さらに `generate_speech_async()` 内の共通ヘルパー `prepend_transition_chime_to_mp3()` により、`static/audio/transition_chime.mp3` ＋ 350ms 無音を本編音声のサンプルレート・チャンネル構成に整合させて冒頭へデコード結合（全経路・全エンジン共通。チャイム欠損・結合エラー時は警告ログを出して本編のみで安全継続）。作業後の一時ファイルは自動安全消去。
    - **2段自動フォールバック ＆ 使用エンジンバッジ表示**: `AivisSpeech` ➜ `VOICEPEAK`（`Japanese Female 2`） ➜ `Edge-TTS`（`ja-JP-NanamiNeural`）の順で自動フォールバック。実際に使用したエンジン（`tts_engine`）を各アイテム・Curator パートへ記録し、UI 上にバッジ（`✨ AivisSpeech` / `🎙️ VOICEPEAK` / `🔊 Edge-TTS`）を表示。
 
 6. **Personal Knowledge Curator（1〜6章集中：AI 記事発見・選定 ＆ 元記事忠実リライト ＆ 深夜事前音声化）(`curator_sources.py`, `curator_engine.py`, `usage_tracker.py`, `run_curator_daily.bat`)**:
@@ -72,7 +72,7 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - **待ち時間 0 秒の即キュー投入 ＆ 5 段階フィードバック**: `✨ Curator` タブからワンタップで事前音声化済み MP3 を即座にメイン再生キューへ追加（`status="ready"`、`tts_engine` 引き継ぎ）。5 段階評価＋理由チップ＋任意メモで Core 関心プロファイルを継続学習。Research Log の不採用記事も「＋ 自分で聴く」で通常キューへ投入可能。
 
 7. **未読 / 既読切替 ＆ Matrix Note 連携 ＆ 既読音声7日自動削除 (`queue_manager.py`, `main.py`)**:
-   - **未読 / 既読セグメント切替 ＆ 再生完了時の自動既読化・記事間チャイム**: `🎧 再生キュー` のヘッダーから「未読（デフォルト）」と「既読」をワンタップ切替（`GET /api/queue?filter=unread|listened|all`）。トラックを最後まで聴き終えると自動で既読化し、連続再生で次の記事へ移る際に優しい2音チャイム（`static/audio/transition_chime.mp3`、ロック画面バックグラウンド再生対応）を挟んで自動遷移。既読一覧でもタイトル・紹介文・出典リンクの閲覧、残存音声の再生、「未読に戻す（`POST /api/queue/{id}/unread`）」、Matrix Note 送信が可能。
+   - **未読 / 既読セグメント切替 ＆ 再生完了時の自動既読化・冒頭チャイム焼き込み**: `🎧 再生キュー` のヘッダーから「未読（デフォルト）」と「既読」をワンタップ切替（`GET /api/queue?filter=unread|listened|all`）。各番組 MP3 の冒頭には優しい2音チャイム（`static/audio/transition_chime.mp3` ＋ 350ms 無音）が生成時に焼き込まれており、トラックを最後まで聴き終えると自動で既読化してフォアグラウンド／バックグラウンド問わず直接次トラックへ連続遷移（ロック画面バックグラウンド再生や Podcast RSS 購読時でも同一のチャイム付きで再生）。既読一覧でもタイトル・紹介文・出典リンクの閲覧、残存音声の再生、「未読に戻す（`POST /api/queue/{id}/unread`）」、Matrix Note 送信が可能。
    - **Matrix Note メモ送信（Readout ⇄ LifeLog 連携）**: 再生キュー（未読・既読両方）および Curator カードの **`📝 Matrix Note`** ボタンから、ローカルの LifeLog / Matrix Note API（`http://127.0.0.1:8000/api/notes`）へタイトル・紹介文・出典情報・タグ（`["Readout"]` / `["Readout", "Curator"]`）をワンタップ送信。二重送信防止と送信済みバッジ（`✅ Matrix済`）表示に対応。
    - **既読 MP3 の7日自動削除（ディスク容量保護）**: `status == "listened"` かつ既読化（`listened_at`）から 7 日以上経過したアイテムの MP3 のみをサーバー起動時および毎日 03:00 の Curator 実行時に自動削除（`POST /api/queue/cleanup-listened` からの手動実行も可能）。キュー JSON メタデータと `.txt` 原稿は永久保持され、UI 上には「音声削除済み（テキスト保持）」バッジを表示。
 
@@ -97,7 +97,7 @@ Readout/
 │   │   └── app.js         # PWA クライアントロジック (MediaSession/キャッシュ/Curator/PDF/URL追加)
 │   ├── icons/             # 192x192, 512x512 PWA アプリアイコン (icon.svg から生成)
 │   ├── manifest.json      # PWA Web App Manifest
-│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v16)
+│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v17)
 ├── templates/
 │   └── index.html         # PWA UI テンプレート (3タブ: 再生キュー / Curator / 追加 (URL・PDF))
 ├── main.py                # FastAPI メインアプリケーション (Curator/PDF/キュー/Podcast RSS API)

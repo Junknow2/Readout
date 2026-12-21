@@ -538,7 +538,7 @@ def test_concurrent_mark_listened_and_offline_queue_assets():
             assert len(active) == 0, f"Expected 0 unread items after concurrent mark_listened, got {len(active)}"
             assert len(listened) == 12, f"Expected 12 listened items, got {len(listened)}"
 
-    # 2. Verify PWA v16 cache bump, persistent pending-listened queue & background playback markers
+    # 2. Verify PWA v17 cache bump, persistent pending-listened queue, baked chime cleanup & background playback markers
     app_js = (BASE_DIR / "static" / "js" / "app.js").read_text(encoding="utf-8")
     sw_js = (BASE_DIR / "static" / "sw.js").read_text(encoding="utf-8")
     index_html = (BASE_DIR / "templates" / "index.html").read_text(encoding="utf-8")
@@ -547,7 +547,7 @@ def test_concurrent_mark_listened_and_offline_queue_assets():
     assert "flushPendingListened" in app_js
     assert "keepalive: true" in app_js
     assert "credentials: 'same-origin'" in app_js
-    assert "const CACHE_NAME = 'readout-v16';" in app_js
+    assert "const CACHE_NAME = 'readout-v17';" in app_js
     assert "caches.open(CACHE_NAME)" in app_js
     assert "syncMediaSessionPlaybackState" in app_js
     assert "syncMediaSessionPositionState" in app_js
@@ -556,10 +556,123 @@ def test_concurrent_mark_listened_and_offline_queue_assets():
     assert "scheduleStallRecovery" in app_js
     assert "syncPlaybackUIWithAudio" in app_js
     assert "fromBackgroundTransition" in app_js
-    assert "const CACHE_NAME = 'readout-v16';" in sw_js
-    assert "style.css?v=16" in index_html
-    assert "app.js?v=16" in index_html
+    assert "playTransitionChimeThenTrack" not in app_js
+    assert "isPlayingTransitionChime" not in app_js
+    assert "TRANSITION_CHIME_URL" not in app_js
+    assert "const CACHE_NAME = 'readout-v17';" in sw_js
+    assert "style.css?v=17" in index_html
+    assert "app.js?v=17" in index_html
     print("[PASS] test_concurrent_mark_listened_and_offline_queue_assets")
+
+
+def test_prepend_transition_chime_to_mp3():
+    import json
+    import shutil
+    import subprocess
+
+    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    ffprobe_bin = shutil.which("ffprobe") or "ffprobe"
+    chime_path = poc_pipeline.TRANSITION_CHIME_PATH
+    assert chime_path.exists(), f"Missing transition chime: {chime_path}"
+
+    def _probe(path: Path) -> dict:
+        res = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v", "error",
+                "-show_entries", "format=duration,bit_rate:stream=codec_name,sample_rate,channels,channel_layout",
+                "-of", "json",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(res.stdout)
+
+    chime_info = _probe(chime_path)
+    chime_dur = float(chime_info["format"]["duration"])
+    gap_ms = poc_pipeline.TRANSITION_CHIME_GAP_MS
+    gap_sec = gap_ms / 1000.0
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+
+        # Case 1: Normal 44.1kHz mono 192k dummy narration (AivisSpeech format)
+        body_44k = tmp_path / "body_44k.mp3"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2.0",
+                "-ar", "44100", "-ac", "1", "-b:a", "192k",
+                str(body_44k),
+            ],
+            check=True,
+        )
+        body_44k_dur = float(_probe(body_44k)["format"]["duration"])
+        ok = poc_pipeline.prepend_transition_chime_to_mp3(body_44k, chime_path=chime_path, gap_ms=gap_ms)
+        assert ok is True, "Expected prepend_transition_chime_to_mp3 to return True for 44.1kHz MP3"
+        merged_info = _probe(body_44k)
+        merged_dur = float(merged_info["format"]["duration"])
+        expected_dur = chime_dur + gap_sec + body_44k_dur
+        assert abs(merged_dur - expected_dur) < 0.15, f"Duration mismatch: got {merged_dur:.3f}s, expected {expected_dur:.3f}s"
+        assert int(merged_info["streams"][0]["sample_rate"]) == 44100
+        assert int(merged_info["streams"][0]["channels"]) == 1
+        assert MP3(str(body_44k)).info.length > 2.5
+
+        # Case 2: Different sample rate (24kHz mono 48k, Edge-TTS style)
+        body_24k = tmp_path / "body_24k.mp3"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=523.25:duration=1.5",
+                "-ar", "24000", "-ac", "1", "-b:a", "48k",
+                str(body_24k),
+            ],
+            check=True,
+        )
+        body_24k_dur = float(_probe(body_24k)["format"]["duration"])
+        ok24 = poc_pipeline.prepend_transition_chime_to_mp3(body_24k, chime_path=chime_path, gap_ms=gap_ms)
+        assert ok24 is True, "Expected prepend_transition_chime_to_mp3 to return True for 24kHz MP3"
+        merged_24k = _probe(body_24k)
+        merged_24k_dur = float(merged_24k["format"]["duration"])
+        expected_24k = chime_dur + gap_sec + body_24k_dur
+        assert abs(merged_24k_dur - expected_24k) < 0.15, f"24kHz duration mismatch: got {merged_24k_dur:.3f}s, expected {expected_24k:.3f}s"
+        assert int(merged_24k["streams"][0]["sample_rate"]) == 24000
+        assert int(merged_24k["streams"][0]["channels"]) == 1
+
+        # Case 3: Missing chime file -> safe fallback (returns False, original untouched)
+        body_missing = tmp_path / "body_missing.mp3"
+        subprocess.run(
+            [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=330:duration=1.0",
+                "-ar", "44100", "-ac", "1", "-b:a", "192k",
+                str(body_missing),
+            ],
+            check=True,
+        )
+        orig_bytes = body_missing.read_bytes()
+        ok_missing = poc_pipeline.prepend_transition_chime_to_mp3(
+            body_missing, chime_path=tmp_path / "nonexistent_chime.mp3", gap_ms=gap_ms
+        )
+        assert ok_missing is False, "Expected False when chime file is missing"
+        assert body_missing.read_bytes() == orig_bytes, "Original MP3 must remain intact on missing chime"
+
+        # Case 4: Corrupted chime file -> safe fallback (returns False, original untouched, no leftover tmp)
+        bad_chime = tmp_path / "bad_chime.mp3"
+        bad_chime.write_bytes(b"not a valid mp3 file content")
+        ok_bad = poc_pipeline.prepend_transition_chime_to_mp3(body_missing, chime_path=bad_chime, gap_ms=gap_ms)
+        assert ok_bad is False, "Expected False when chime file is corrupted"
+        assert body_missing.read_bytes() == orig_bytes, "Original MP3 must remain intact on corrupted chime"
+        leftover_tmps = list(tmp_path.glob("*_chime_tmp_*"))
+        assert not leftover_tmps, f"Temp files were not cleaned up: {leftover_tmps}"
+
+    print(
+        f"[PASS] test_prepend_transition_chime_to_mp3 "
+        f"(chime={chime_dur:.3f}s, gap={gap_sec:.3f}s, 44.1k={merged_dur:.3f}s/{expected_dur:.3f}s, "
+        f"24k={merged_24k_dur:.3f}s/{expected_24k:.3f}s)"
+    )
 
 
 if __name__ == "__main__":
@@ -573,4 +686,5 @@ if __name__ == "__main__":
     test_startup_recovery_for_stuck_processing_items()
     test_rewrite_content_max_chars_80000()
     test_concurrent_mark_listened_and_offline_queue_assets()
+    test_prepend_transition_chime_to_mp3()
     print("\nALL READOUT IMPROVEMENT UNIT TESTS PASSED!")
