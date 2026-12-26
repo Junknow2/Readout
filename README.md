@@ -28,15 +28,16 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - プライベート Podcast RSS: `GET /feed.xml`（Pocket Casts や Apple Podcasts で直接購読可能）。
 
 3. **ランナー特化・完全オフライン対応 PWA (`templates/index.html`, `static/`)**:
-   - **スッキリ 3 タブ構成（内蔵 RSS リーダータブ廃止・Podcast `/feed.xml` は維持）**:
+   - **4 タブ構成（`Radar` 追加・内蔵 RSS リーダータブは廃止・Podcast `/feed.xml` は維持）**:
      - **`🎧 再生キュー`**: オーディオプレイヤー＋未読（デフォルト）/ 既読切替＋再生キュー一覧のみに特化し、再生操作に集中できる画面。
      - **`✨ Curator`**: 毎日の AI 厳選推薦 9 本と Research Log を閲覧・即キュー投入・フィードバック・Matrix Note 送信できる画面。
+     - **`📡 Radar`**: 独自データ収集・発想＆生活者/消費財クライアント現場のデイリーレーダーを閲覧し、ダイジェスト音声 1 本の再生・キュー即追加・Matrix Note 送信ができる画面（`v18`）。
      - **`📥 追加 (URL/PDF)`**: PDF ファイルアップロード（ドラッグ＆ドロップ／スマホファイル選択）を主役に据え、Web 記事・PDF URL 直接入力およびブックマークレット案内を集約。追加完了後は自動で `🎧 再生キュー` タブへ遷移。
      - ※ 内蔵 RSS リーダータブは Curator への役割集約に伴い廃止（Pocket Casts 等向けプライベート Podcast 出力 `GET /feed.xml` は引き続き維持）。
    - **Precision Editorial Audio デザインシステム（`DESIGN.md` / v16）**: `jp-craft-ui`（日本語ゴシック固定・`serif` 禁止・WCAG AA 4.5:1+・最小 `11px`・`tabular-nums`・囲み枠 ≤ 2 層）および Forma の Precision Cyber 思想に基づく刷新。`#0B0F19` マイクログリッド背景、`#111827` / `#131C2E` 面、`#1E3A8A` コバルト構造線、シアン `#38BDF8`（再生中・シークバー・フォーカス）・ライム `#A3E635`（`ONLINE`・準備完了・オフライン済）・オレンジ `#F97316`（注意・失敗シグナル）の小面積アクセント、シャープ角丸（`4〜6px`）、選択的 L 字照準ブラケット、カスタム SVG ロゴ **Signal Bookmark**（ヘッダー横組み `READOUT [AUDIO]` ＆ `static/icon.svg` / `icon-192.png` / `icon-512.png`）、および全 UI 絵文字の `1.5px` 単色線画 SVG 統一を適用（既存 UI 文言は完全保持）。
    - **大型タッチUI**: 揺れや手袋着用時でも誤タップしない特大再生ボタン（高コントラスト `#38BDF8` ソリッド・常時グローなし）、10秒戻し（-10s）/ 30秒送り（+30s）ボタン。
    - **再生速度変更**: 1.0x / 1.25x / 1.5x / 2.0x をワンタップ切り替え。
-   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v17`）**:
+   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v18`）**:
      - 静的アセットキャッシュに加え、再生開始・トラック読込時に現在トラック＋次トラック最大 2 件を優先的に CacheStorage へ先読みキャッシュ（`CACHE_AUDIO` 重複排除対応）。
      - 地下鉄や電波圏外のランニングコースでもキャッシュから途切れず再生可能。
      - CacheStorage からの Range リクエスト（206 Partial Content、末尾バイト範囲およびクランプ対応）ハンドリングを実装。
@@ -76,6 +77,11 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - **Matrix Note メモ送信（Readout ⇄ LifeLog 連携）**: 再生キュー（未読・既読両方）および Curator カードの **`📝 Matrix Note`** ボタンから、ローカルの LifeLog / Matrix Note API（`http://127.0.0.1:8000/api/notes`）へタイトル・紹介文・出典情報・タグ（`["Readout"]` / `["Readout", "Curator"]`）をワンタップ送信。二重送信防止と送信済みバッジ（`✅ Matrix済`）表示に対応。
    - **既読 MP3 の7日自動削除（ディスク容量保護）**: `status == "listened"` かつ既読化（`listened_at`）から 7 日以上経過したアイテムの MP3 のみをサーバー起動時および毎日 03:00 の Curator 実行時に自動削除（`POST /api/queue/cleanup-listened` からの手動実行も可能）。キュー JSON メタデータと `.txt` 原稿は永久保持され、UI 上には「音声削除済み（テキスト保持）」バッジを表示。
 
+8. **Radar — 独自データ＆生活者/消費財現場デイリーレーダー (`radar_sources.py`, `radar_engine.py`, `v18`)**:
+   - **収集・選定・音声化**: 特化 RSS・Show HN・Google News RSS（日替わりクエリ）・Tavily API（環境変数で設定時のみ実行）を組み合わせ、`data/radar/history.json` で既出 URL・正規化タイトルを除外。`gpt-6-luna` で選定して 1 本のダイジェスト音声（`radar_YYYY-MM-DD.mp3`、AivisSpeech 優先・チャイム焼き込み）を生成。
+   - **自動実行・容量保護**: `run_curator_daily.bat` に Curator と独立して組み込み。未採用の 14 日超 MP3 は自動削除し、JSON と履歴は保持。
+   - **再生・連携**: 4 タブ目の `Radar` からステータス確認・手動実行・音声再生（Range 対応）・メイン再生キューへの即時追加・Matrix Note 送信が可能。単体テスト `test_radar_verification.py` を同梱。
+
 ---
 
 ## 📁 ディレクトリ構成
@@ -85,6 +91,7 @@ Readout/
 ├── data/
 │   ├── queue.json         # 再生キュー永続化ストア
 │   ├── curator/           # Personal Knowledge Curator 成果物 (daily_*.json, scripts_*.txt, research_log_*.json, history.json, audio/)
+│   ├── radar/             # Radar デイリーレーダー成果物 (daily_*.json, history.json, audio/)
 │   ├── pdfs/              # アップロードされた原本PDFファイル保管
 │   └── logs/              # バックグラウンド起動・Curator日次ログ
 ├── output/                # 生成された MP3 および テキスト原稿
@@ -92,22 +99,25 @@ Readout/
 ├── static/
 │   ├── icon.svg           # Signal Bookmark カスタム SVG ロゴ / Favicon
 │   ├── css/
-│   │   └── style.css      # Precision Editorial Audio CSS (v16・3タブ・Curator・PDF/URL追加)
+│   │   └── style.css      # Precision Editorial Audio CSS (v18・4タブ・Curator・Radar・PDF/URL追加)
 │   ├── js/
-│   │   └── app.js         # PWA クライアントロジック (MediaSession/キャッシュ/Curator/PDF/URL追加)
+│   │   └── app.js         # PWA クライアントロジック (MediaSession/キャッシュ/Curator/Radar/PDF/URL追加)
 │   ├── icons/             # 192x192, 512x512 PWA アプリアイコン (icon.svg から生成)
 │   ├── manifest.json      # PWA Web App Manifest
-│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v17)
+│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v18)
 ├── templates/
-│   └── index.html         # PWA UI テンプレート (3タブ: 再生キュー / Curator / 追加 (URL・PDF))
-├── main.py                # FastAPI メインアプリケーション (Curator/PDF/キュー/Podcast RSS API)
+│   └── index.html         # PWA UI テンプレート (4タブ: 再生キュー / Curator / Radar / 追加 (URL・PDF))
+├── main.py                # FastAPI メインアプリケーション (Curator/Radar/PDF/キュー/Podcast RSS API)
 ├── usage_tracker.py       # エコシステム共通 SQLite WAL API トークン・コスト記録モジュール
 ├── curator_sources.py     # Curator 情報ソース巡回・実アクセス検証・ペイウォール排除
 ├── curator_engine.py      # Curator 7軸評価・枠別選考・元記事忠実リライト(gpt-6-luna)・逐次TTS音声化
+├── radar_sources.py       # Radar 情報ソース巡回 (特化RSS / Show HN / Google News / Tavily)
+├── radar_engine.py        # Radar 履歴除外・選定・ダイジェスト台本＆音声生成・14日MP3自動削除
 ├── queue_manager.py       # キュー永続化マネージャー (PDF削除連動)
 ├── poc_pipeline.py        # 抽出・gpt-6-luna Webリライト・Gemini PDFリライト・AivisSpeech/VOICEPEAK/Edge-TTS パイプライン
 ├── test_aivisspeech_tts.py        # AivisSpeech TTS 統合・フォールバック単体テスト
 ├── test_curator_verification.py   # Personal Knowledge Curator 自動検証テスト
+├── test_radar_verification.py     # Radar デイリーレーダー検証テスト
 ├── test_voicepeak_verification.py # VOICEPEAK 統合・音声検証テストスクリプト
 ├── test_pdf_verification.py       # PDF 解析・音声化結合テストスクリプト
 ├── run_aivisspeech.ps1    # AivisSpeech-Engine ヘッドレス常駐起動 PowerShell (:10101)
@@ -170,6 +180,13 @@ cd C:\Users\Jun\Documents\Dev\Readout
 | `POST` | `/api/curator/feedback` | 5 段階評価＋理由チップ＋メモを保存し Core 関心プロファイルを更新 |
 | `POST` | `/api/curator/pick-candidate` | Research Log 上の候補記事（不採用含む）を通常再生キューへ手動投入 |
 | `POST` | `/api/curator/send-to-matrix-note` | Curator 推薦パートを Matrix Note (`:8000/api/notes`) へメモ送信 |
+| `GET` | `/api/radar/status` | Radar バックグラウンド実行ステータスを取得 |
+| `GET` | `/api/radar/today` | 最新日の Radar データ・利用可能日付一覧・ステータスを取得 |
+| `GET` | `/api/radar/date/{date_str}` | 指定日（`YYYY-MM-DD`）の Radar データを取得 |
+| `POST` | `/api/radar/run` | Radar 手動収集・ダイジェスト音声生成をバックグラウンド起動（多重起動防止） |
+| `GET` | `/api/radar/audio/{date_str}` | Radar ダイジェスト MP3 ストリーミング（HTTP Range 206 対応） |
+| `POST` | `/api/radar/enqueue` | Radar ダイジェスト音声をメイン再生キューへ即時追加 |
+| `POST` | `/api/radar/send-to-matrix-note` | Radar 記事を Matrix Note (`:8000/api/notes`) へメモ送信 |
 | `GET` | `/audio/{filename}` | MP3 音声ストリーミング（HTTP Range 206 対応） |
 | `GET` | `/feed.xml` | Pocket Casts 購読用 Podcast RSS 2.0 フィード |
 
