@@ -24,6 +24,7 @@ from pydantic import BaseModel, HttpUrl
 import poc_pipeline
 import queue_manager
 import curator_engine
+import radar_engine
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -106,10 +107,15 @@ _recovery_tasks: set[asyncio.Task] = set()
 async def lifespan(_app: FastAPI):
     queue_manager.ensure_dirs()
     curator_engine.ensure_dirs()
+    radar_engine.ensure_dirs()
     try:
         queue_manager.cleanup_listened_audio(retention_days=7)
     except Exception as e:
         print(f"[Startup] Listened audio cleanup warning: {e}", flush=True)
+    try:
+        radar_engine.cleanup_old_radar_audio(retention_days=14)
+    except Exception as e:
+        print(f"[Startup] Radar audio cleanup warning: {e}", flush=True)
     try:
         recover_stuck_processing_items(delay_sec=1.0)
     except Exception as e:
@@ -245,6 +251,22 @@ class SendToMatrixNoteRequest(BaseModel):
 class CuratorSendToMatrixNoteRequest(BaseModel):
     date: str
     part_id: str
+    force: bool = False
+
+
+class RadarRunRequest(BaseModel):
+    date: Optional[str] = None
+    synthesize_audio: bool = True
+
+
+class RadarEnqueueRequest(BaseModel):
+    date: str
+    force: bool = False
+
+
+class RadarSendToMatrixNoteRequest(BaseModel):
+    date: str
+    item_id: str
     force: bool = False
 
 
@@ -934,7 +956,12 @@ async def send_queue_item_to_matrix_note(
         content_parts.append("### 出典情報\n" + "\n".join(source_lines))
     content = "\n\n".join(content_parts) or title
 
-    tags = ["Readout", "Curator"] if item.get("item_type") == "curator" else ["Readout"]
+    if item.get("item_type") == "curator":
+        tags = ["Readout", "Curator"]
+    elif item.get("item_type") == "radar":
+        tags = ["Readout", "Radar"]
+    else:
+        tags = ["Readout"]
     source_title = f"{source_name} - {title}".strip(" -") if source_name else title
     source_obj = {
         "type": "web",
@@ -1208,6 +1235,198 @@ async def send_curator_part_to_matrix_note(payload: CuratorSendToMatrixNoteReque
         "note_id": note_id,
         "note": note_data,
         "part_id": payload.part_id,
+        "date": target_date or payload.date,
+    }
+
+
+# --- Daily Unique Data & Consumer Radar Endpoints ---
+
+async def _run_radar_bg(date_str: Optional[str], synthesize_audio: bool):
+    try:
+        await radar_engine.run_daily_radar(
+            date_str=date_str,
+            synthesize_audio=synthesize_audio,
+            _already_acquired=True,
+        )
+    except Exception as e:
+        print(f"[-] Background radar run failed: {e}", flush=True)
+
+
+@app.get("/api/radar/status")
+async def get_radar_status():
+    """Return current background Radar execution status."""
+    return radar_engine.get_status()
+
+
+@app.get("/api/radar/today")
+async def get_radar_today():
+    """Return the latest date's Radar JSON along with available dates and live status."""
+    target_date, data = radar_engine.load_daily(None)
+    return {
+        "date": target_date,
+        "dates": radar_engine.list_radar_dates(),
+        "data": data,
+        "status": radar_engine.get_status(),
+    }
+
+
+@app.get("/api/radar/date/{date_str}")
+async def get_radar_by_date(date_str: str):
+    """Return Radar JSON for a specific date (YYYY-MM-DD)."""
+    if not radar_engine.is_valid_date_str(date_str):
+        raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
+    target_date, data = radar_engine.load_daily(date_str)
+    if not data:
+        raise HTTPException(status_code=404, detail=f"Radar data not found for {date_str}")
+    return {
+        "date": target_date,
+        "dates": radar_engine.list_radar_dates(),
+        "data": data,
+        "status": radar_engine.get_status(),
+    }
+
+
+@app.post("/api/radar/run")
+async def trigger_radar_run(
+    background_tasks: BackgroundTasks,
+    payload: Optional[RadarRunRequest] = None,
+):
+    """Trigger manual Radar collection + digest audio generation in background (prevents duplicate starts)."""
+    req_date = (payload.date if payload else None) or radar_engine.today_jst_str()
+    if not radar_engine.is_valid_date_str(req_date):
+        raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
+    if not radar_engine.try_acquire_run(req_date):
+        return {
+            "started": False,
+            "message": "すでに Radar 収集を実行中です。",
+            "status": radar_engine.get_status(),
+        }
+    synth = payload.synthesize_audio if payload else True
+    background_tasks.add_task(_run_radar_bg, req_date, synth)
+    return {
+        "started": True,
+        "date": req_date,
+        "message": f"{req_date} の Radar 収集を開始しました。",
+        "status": radar_engine.get_status(),
+    }
+
+
+@app.get("/api/radar/audio/{date_str}")
+async def get_radar_audio(date_str: str):
+    """Stream Radar digest MP3 with HTTP Range support (protected by security middleware)."""
+    if not radar_engine.is_valid_date_str(date_str):
+        raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
+    file_path = radar_engine.get_audio_path(date_str)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail=f"Radar audio not found for {date_str}")
+    return FileResponse(
+        file_path,
+        media_type="audio/mpeg",
+        filename=f"radar_{date_str}.mp3",
+        headers={"Accept-Ranges": "bytes"},
+    )
+
+
+@app.post("/api/radar/enqueue")
+async def enqueue_radar_digest_api(
+    payload: RadarEnqueueRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Enqueue specified date's Radar digest MP3 into Readout's main playback queue."""
+    try:
+        item, already_enqueued, needs_bg_tts, script_text = radar_engine.enqueue_radar_digest(
+            payload.date, force=payload.force
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Radar enqueue failed: {e}")
+
+    if needs_bg_tts and script_text:
+        background_tasks.add_task(_synthesize_curator_queue_item, item["id"], script_text)
+
+    return {
+        "item": item,
+        "already_enqueued": already_enqueued,
+        "instant_ready": not needs_bg_tts,
+    }
+
+
+@app.post("/api/radar/send-to-matrix-note")
+async def send_radar_item_to_matrix_note(payload: RadarSendToMatrixNoteRequest):
+    """Send a Radar item directly to LifeLog's Matrix Note and persist sent_to_matrix=True."""
+    if not radar_engine.is_valid_date_str(payload.date):
+        raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
+    target_date, daily = radar_engine.load_daily(payload.date)
+    if not daily or not isinstance(daily.get("items"), list):
+        raise HTTPException(status_code=404, detail=f"Radar data not found for {payload.date}")
+
+    target_item = next((it for it in daily["items"] if it.get("id") == payload.item_id), None)
+    if not target_item:
+        raise HTTPException(status_code=404, detail=f"Radar item '{payload.item_id}' not found")
+
+    if target_item.get("sent_to_matrix") and not payload.force:
+        return {
+            "success": True,
+            "already_sent": True,
+            "note_id": target_item.get("matrix_note_id") or "",
+            "item_id": payload.item_id,
+            "date": target_date,
+        }
+
+    title = (target_item.get("catchy_headline") or "Radar メモ").strip()
+    summary = (target_item.get("summary_ja") or "").strip()
+    why = (target_item.get("why_interesting") or "").strip()
+    src_name = (target_item.get("source_name") or "").strip()
+    src_url = (target_item.get("url") or "").strip()
+    orig_title = (target_item.get("original_title") or "").strip()
+    lens = (target_item.get("lens") or "").strip()
+    category = (target_item.get("category") or "discovery").strip()
+
+    content_parts = []
+    if summary:
+        content_parts.append(summary)
+    if why:
+        content_parts.append(f"着眼点: {why}")
+    source_lines = []
+    if lens:
+        source_lines.append(f"- レンズ: {lens}")
+    if orig_title and orig_title != title:
+        source_lines.append(f"- 原題: {orig_title}")
+    if src_name:
+        source_lines.append(f"- 媒体: {src_name}")
+    if src_url:
+        source_lines.append(f"- 出典: {src_url}")
+    if source_lines:
+        content_parts.append("### 出典情報\n" + "\n".join(source_lines))
+    content = "\n\n".join(content_parts) or title
+
+    cat_tag = "消費財現場" if category == "consumer_client" else "独自データ"
+    tags = ["Readout", "Radar", cat_tag]
+    source_title = f"{src_name} - {orig_title or title}".strip(" -") if src_name else (orig_title or title)
+    source_obj = {
+        "type": "web",
+        "title": source_title,
+        "url": src_url if src_url.startswith(("http://", "https://")) else "",
+    }
+
+    try:
+        res = await asyncio.to_thread(_post_to_matrix_note, title, content, tags, source_obj)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Matrix Note 送信に失敗しました: {e}")
+
+    note_data = res.get("note") if isinstance(res, dict) else None
+    note_id = (note_data or {}).get("id") or ""
+    radar_engine.mark_item_sent_to_matrix(target_date or payload.date, payload.item_id, note_id)
+
+    return {
+        "success": True,
+        "already_sent": False,
+        "note_id": note_id,
+        "note": note_data,
+        "item_id": payload.item_id,
         "date": target_date or payload.date,
     }
 

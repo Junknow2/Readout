@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
 
   <!-- Stylesheet -->
-  <link rel="stylesheet" href="/static/css/style.css?v=17">
+  <link rel="stylesheet" href="/static/css/style.css?v=18">
 </head>
 <body>
   <div class="app-container">
@@ -71,6 +71,12 @@
           <svg class="ro-icon ro-icon-tab" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><polygon points="12 2 14.9 9.1 22 12 14.9 14.9 12 22 9.1 14.9 2 12 9.1 9.1 12 2"/></svg>
         </span>
         <span class="tab-label">Curator</span>
+      </button>
+      <button id="tab-btn-radar" class="tab-btn" role="tab" aria-selected="false" data-tab="radar">
+        <span class="tab-icon" aria-hidden="true">
+          <svg class="ro-icon ro-icon-tab" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><line x1="12" y1="12" x2="18.5" y2="5.5"/><rect x="11" y="11" width="2" height="2" fill="currentColor" stroke="none"/></svg>
+        </span>
+        <span class="tab-label">Radar</span>
       </button>
       <button id="tab-btn-add" class="tab-btn" role="tab" aria-selected="false" data-tab="add">
         <span class="tab-icon" aria-hidden="true">
@@ -219,7 +225,73 @@
       </div>
     </div>
 
-    <!-- TAB 3: Add Content (PDF Upload & URL Form) -->
+    <!-- TAB 3: Daily Radar (Unique Data & Consumer/CPG Frontline) -->
+    <div id="pane-radar" class="tab-pane" role="tabpanel" style="display: none;">
+      <section class="radar-digest-card reticle">
+        <div class="radar-toolbar-row">
+          <div class="curator-date-wrap">
+            <label for="radar-date-select" class="curator-date-label">
+              <svg class="ro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><rect x="3" y="4" width="18" height="17"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              日付
+            </label>
+            <select id="radar-date-select" class="curator-date-select">
+              <option value="">最新</option>
+            </select>
+          </div>
+          <button id="btn-radar-run" class="btn-radar-run" title="独自データ＆生活者・消費財の最新事例を収集し、ダイジェスト音声を生成">
+            <span class="run-icon" aria-hidden="true">
+              <svg class="ro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            </span>
+            <span>今すぐ収集</span>
+          </button>
+        </div>
+
+        <div id="radar-status-banner" class="curator-status-banner" style="display: none;">
+          <div class="curator-status-top">
+            <span id="radar-status-msg" class="curator-status-msg">実行中...</span>
+            <span id="radar-status-pct" class="curator-status-pct">0%</span>
+          </div>
+          <div class="curator-progress-track">
+            <div id="radar-progress-bar" class="curator-progress-bar" style="width: 0%;"></div>
+          </div>
+        </div>
+
+        <div id="radar-digest-meta" class="radar-digest-meta">
+          <div class="radar-digest-head">
+            <span class="radar-digest-tag">DAILY DIGEST</span>
+            <span id="radar-digest-stats" class="radar-digest-stats">データ待機中</span>
+          </div>
+          <p id="radar-curator-note" class="radar-curator-note" style="display: none;"></p>
+          <div class="radar-digest-actions">
+            <button id="btn-radar-enqueue" class="btn-radar-enqueue" type="button" disabled>
+              <svg class="ro-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3z"/><path d="M3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>
+              <span id="btn-radar-enqueue-label">キューに追加して聴く</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div id="radar-filter-row" class="radar-filter-row" role="tablist" aria-label="Radar カテゴリフィルタ">
+        <button type="button" class="radar-filter-chip active" role="tab" aria-selected="true" data-radar-filter="all">
+          すべて <span id="radar-count-all" class="radar-chip-count">0</span>
+        </button>
+        <button type="button" class="radar-filter-chip" role="tab" aria-selected="false" data-radar-filter="discovery">
+          発想・ユニーク <span id="radar-count-discovery" class="radar-chip-count">0</span>
+        </button>
+        <button type="button" class="radar-filter-chip" role="tab" aria-selected="false" data-radar-filter="consumer_client">
+          生活者・消費財 <span id="radar-count-consumer" class="radar-chip-count">0</span>
+        </button>
+      </div>
+
+      <div id="radar-items-list" class="radar-items-list">
+        <div class="queue-empty">
+          <p class="queue-empty-title">Radar データはまだありません</p>
+          <p>「今すぐ収集」ボタンを押して、独自データ収集・生活者/消費財の最新事例を取得してください。</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: Add Content (PDF Upload & URL Form) -->
     <div id="pane-add" class="tab-pane" role="tabpanel" style="display: none;">
       <!-- Primary: PDF Upload Hero Card -->
       <section class="add-section-card">
@@ -334,6 +406,6 @@
   <div id="toast" class="toast">メッセージ</div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=17"></script>
+  <script src="/static/js/app.js?v=18"></script>
 </body>
 </html>

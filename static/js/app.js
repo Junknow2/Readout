@@ -17,7 +17,7 @@
   let stallRecoveryTimer = null;
   let stallRecoveryCount = 0;
   let mediaSessionHandlersBound = false;
-  const CACHE_NAME = 'readout-v17';
+  const CACHE_NAME = 'readout-v18';
   const MEDIA_SESSION_POS_THROTTLE_MS = 1000;
   const STALL_RECOVERY_DELAY_MS = 6000;
   const MAX_STALL_RECOVERIES_PER_TRACK = 3;
@@ -44,6 +44,14 @@
   let curatorSubTab = 'daily';
   let curatorLoadedOnce = false;
 
+  // Radar State
+  let radarDates = [];
+  let radarSelectedDate = '';
+  let radarData = null;
+  let radarStatus = null;
+  let radarFilter = 'all'; // 'all' | 'discovery' | 'consumer_client'
+  let radarLoadedOnce = false;
+
   // -------------------------------------------------------------
   // DOM Elements
   // -------------------------------------------------------------
@@ -62,10 +70,29 @@
   // Tabs DOM
   const tabBtnQueue = document.getElementById('tab-btn-queue');
   const tabBtnCurator = document.getElementById('tab-btn-curator');
+  const tabBtnRadar = document.getElementById('tab-btn-radar');
   const tabBtnAdd = document.getElementById('tab-btn-add');
   const paneQueue = document.getElementById('pane-queue');
   const paneCurator = document.getElementById('pane-curator');
+  const paneRadar = document.getElementById('pane-radar');
   const paneAdd = document.getElementById('pane-add');
+
+  // Radar DOM
+  const radarDateSelect = document.getElementById('radar-date-select');
+  const btnRadarRun = document.getElementById('btn-radar-run');
+  const radarStatusBanner = document.getElementById('radar-status-banner');
+  const radarStatusMsg = document.getElementById('radar-status-msg');
+  const radarStatusPct = document.getElementById('radar-status-pct');
+  const radarProgressBar = document.getElementById('radar-progress-bar');
+  const radarDigestStats = document.getElementById('radar-digest-stats');
+  const radarCuratorNote = document.getElementById('radar-curator-note');
+  const btnRadarEnqueue = document.getElementById('btn-radar-enqueue');
+  const btnRadarEnqueueLabel = document.getElementById('btn-radar-enqueue-label');
+  const radarFilterRow = document.getElementById('radar-filter-row');
+  const radarCountAll = document.getElementById('radar-count-all');
+  const radarCountDiscovery = document.getElementById('radar-count-discovery');
+  const radarCountConsumer = document.getElementById('radar-count-consumer');
+  const radarItemsList = document.getElementById('radar-items-list');
 
   // Curator DOM
   const curatorDateSelect = document.getElementById('curator-date-select');
@@ -323,6 +350,7 @@
     bulb: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>',
     trash: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14H5V6m3 0V3h8v3"/></svg>',
     undo: '<svg class="ro-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+    external: '<svg class="ro-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M18 13v6H5V6h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
   };
 
   function renderEngineBadge(engine) {
@@ -339,7 +367,7 @@
   }
 
   // -------------------------------------------------------------
-  // Tab Switcher (3 tabs: queue | curator | add)
+  // Tab Switcher (4 tabs: queue | curator | radar | add)
   // -------------------------------------------------------------
   function switchTab(target) {
     if (target === activeTab) return;
@@ -348,6 +376,7 @@
     const tabs = [
       { key: 'queue', btn: tabBtnQueue, pane: paneQueue },
       { key: 'curator', btn: tabBtnCurator, pane: paneCurator },
+      { key: 'radar', btn: tabBtnRadar, pane: paneRadar },
       { key: 'add', btn: tabBtnAdd, pane: paneAdd },
     ];
     tabs.forEach(({ key, btn, pane }) => {
@@ -365,11 +394,19 @@
       } else {
         fetchCuratorStatus();
       }
+    } else if (target === 'radar') {
+      if (!radarLoadedOnce) {
+        radarLoadedOnce = true;
+        fetchRadarToday();
+      } else {
+        fetchRadarStatus();
+      }
     }
   }
 
   tabBtnQueue.addEventListener('click', () => switchTab('queue'));
   if (tabBtnCurator) tabBtnCurator.addEventListener('click', () => switchTab('curator'));
+  if (tabBtnRadar) tabBtnRadar.addEventListener('click', () => switchTab('radar'));
   if (tabBtnAdd) tabBtnAdd.addEventListener('click', () => switchTab('add'));
 
   // -------------------------------------------------------------
@@ -2230,6 +2267,365 @@
   }
 
   // -------------------------------------------------------------
+  // Daily Radar UI & API
+  // -------------------------------------------------------------
+  function formatSourceTypeLabel(srcType) {
+    if (srcType === 'specialist_rss') return 'RSS';
+    if (srcType === 'google_news_rss') return 'GNews';
+    if (srcType === 'tavily') return 'Tavily';
+    return srcType || '';
+  }
+
+  function renderRadarStatusBanner(status) {
+    if (!radarStatusBanner || !status) return;
+    if (status.running) {
+      radarStatusBanner.style.display = 'flex';
+      if (radarStatusMsg) radarStatusMsg.textContent = status.message || 'Radar 収集を実行中...';
+      if (radarStatusPct) radarStatusPct.textContent = `${status.progress || 0}%`;
+      if (radarProgressBar) radarProgressBar.style.width = `${status.progress || 0}%`;
+      if (btnRadarRun) btnRadarRun.disabled = true;
+    } else {
+      radarStatusBanner.style.display = 'none';
+      if (btnRadarRun) btnRadarRun.disabled = false;
+    }
+  }
+
+  function renderRadarDateSelect() {
+    if (!radarDateSelect) return;
+    if (!radarDates || radarDates.length === 0) {
+      radarDateSelect.innerHTML = '<option value="">データなし</option>';
+      return;
+    }
+    radarDateSelect.innerHTML = radarDates
+      .map((d) => `<option value="${escapeHtml(d)}" ${d === radarSelectedDate ? 'selected' : ''}>${escapeHtml(d)}</option>`)
+      .join('');
+  }
+
+  function renderRadarDigest() {
+    if (!radarDigestStats || !btnRadarEnqueue || !btnRadarEnqueueLabel) return;
+    if (!radarData || !Array.isArray(radarData.items)) {
+      radarDigestStats.textContent = 'データ待機中';
+      if (radarCuratorNote) radarCuratorNote.style.display = 'none';
+      btnRadarEnqueue.disabled = true;
+      btnRadarEnqueue.classList.remove('enqueued');
+      btnRadarEnqueueLabel.textContent = 'キューに追加して聴く';
+      return;
+    }
+
+    const items = radarData.items || [];
+    const discCount = items.filter((it) => it.category === 'discovery').length;
+    const consCount = items.filter((it) => it.category === 'consumer_client').length;
+    const durSec = Number(radarData.audio_duration_sec || 0);
+    const aStatus = radarData.audio_status || 'pending';
+    const engineHtml = renderEngineBadge(radarData.tts_engine);
+
+    let audioBadge = '';
+    if (aStatus === 'ready') {
+      audioBadge = `<span class="curator-audio-status ready">${RO_ICONS.headphones} ${formatTime(durSec)}</span>`;
+    } else if (aStatus === 'synthesizing' || aStatus === 'pending') {
+      audioBadge = `<span class="curator-audio-status synthesizing">${RO_ICONS.clock} 音声合成中</span>`;
+    } else if (aStatus === 'failed') {
+      audioBadge = `<span class="curator-audio-status failed">${RO_ICONS.alert} 音声未生成</span>`;
+    } else if (aStatus === 'expired') {
+      audioBadge = `<span class="curator-audio-status expired">期限切れ(再生成可)</span>`;
+    }
+
+    radarDigestStats.innerHTML = `
+      <span>全 <strong>${items.length}</strong> 件（発想 ${discCount} / 消費財 ${consCount}）</span>
+      ${audioBadge}
+      ${engineHtml}
+    `;
+
+    if (radarCuratorNote) {
+      if (radarData.curator_note) {
+        radarCuratorNote.textContent = radarData.curator_note;
+        radarCuratorNote.style.display = 'block';
+      } else {
+        radarCuratorNote.style.display = 'none';
+      }
+    }
+
+    const canEnqueue = items.length > 0 && aStatus !== 'synthesizing';
+    btnRadarEnqueue.disabled = !canEnqueue;
+    if (radarData.enqueued) {
+      btnRadarEnqueue.classList.add('enqueued');
+      btnRadarEnqueueLabel.textContent = 'キュー追加済み（再生へ）';
+    } else {
+      btnRadarEnqueue.classList.remove('enqueued');
+      btnRadarEnqueueLabel.textContent = 'キューに追加して聴く';
+    }
+  }
+
+  function renderRadarItems() {
+    if (!radarItemsList) return;
+    const allItems = (radarData && Array.isArray(radarData.items)) ? radarData.items : [];
+    const discItems = allItems.filter((it) => it.category === 'discovery');
+    const consItems = allItems.filter((it) => it.category === 'consumer_client');
+
+    if (radarCountAll) radarCountAll.textContent = String(allItems.length);
+    if (radarCountDiscovery) radarCountDiscovery.textContent = String(discItems.length);
+    if (radarCountConsumer) radarCountConsumer.textContent = String(consItems.length);
+
+    if (allItems.length === 0) {
+      radarItemsList.innerHTML = `
+        <div class="queue-empty">
+          <p class="queue-empty-title">Radar データはまだありません</p>
+          <p>「今すぐ収集」ボタンを押して、独自データ収集・生活者/消費財の最新事例を取得してください。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const filtered = radarFilter === 'discovery'
+      ? discItems
+      : radarFilter === 'consumer_client'
+      ? consItems
+      : allItems;
+
+    if (filtered.length === 0) {
+      radarItemsList.innerHTML = `
+        <div class="queue-empty">
+          <p class="queue-empty-title">該当カテゴリの項目はありません</p>
+        </div>
+      `;
+      return;
+    }
+
+    radarItemsList.innerHTML = '';
+    filtered.forEach((item) => {
+      const card = document.createElement('article');
+      const cat = item.category === 'consumer_client' ? 'consumer_client' : 'discovery';
+      const catLabel = cat === 'consumer_client' ? '生活者・消費財' : '発想・ユニーク';
+      const srcTypeLabel = formatSourceTypeLabel(item.source_type);
+      const isSent = !!item.sent_to_matrix;
+      const safeUrl = item.url && /^https?:\/\//i.test(item.url) ? item.url : '';
+
+      card.className = 'radar-card';
+      card.dataset.category = cat;
+      card.innerHTML = `
+        <div class="radar-card-head">
+          <div class="radar-badges-left">
+            <span class="radar-cat-badge ${cat}">${catLabel}</span>
+            <span class="radar-lens-badge">${escapeHtml(item.lens || '')}</span>
+          </div>
+          <span class="radar-source-meta">
+            ${srcTypeLabel ? `<span class="radar-source-type-tag">${escapeHtml(srcTypeLabel)}</span>` : ''}
+            <span>${escapeHtml(item.source_name || '')}</span>
+          </span>
+        </div>
+        <h3 class="radar-headline">${escapeHtml(item.catchy_headline || '')}</h3>
+        <p class="radar-summary">${escapeHtml(item.summary_ja || '')}</p>
+        ${item.why_interesting ? `<div class="radar-why">${escapeHtml(item.why_interesting)}</div>` : ''}
+        <div class="radar-card-footer">
+          ${safeUrl
+            ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="radar-source-link">${RO_ICONS.external} ${escapeHtml(item.source_name || '元記事を開く')}</a>`
+            : '<span></span>'}
+          <button type="button" class="btn-radar-matrix ${isSent ? 'sent' : ''}" data-action="radar-matrix" ${isSent ? 'disabled' : ''}>
+            ${isSent ? `${RO_ICONS.check} 送信済み` : `${RO_ICONS.note} Matrix Note へ送る`}
+          </button>
+        </div>
+      `;
+
+      const matrixBtn = card.querySelector('[data-action="radar-matrix"]');
+      if (matrixBtn && !isSent) {
+        matrixBtn.addEventListener('click', async () => {
+          await sendRadarItemToMatrixNote(item, matrixBtn);
+        });
+      }
+
+      radarItemsList.appendChild(card);
+    });
+  }
+
+  async function sendRadarItemToMatrixNote(item, btn) {
+    if (!radarData || !radarData.date || item.sent_to_matrix) return;
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `${RO_ICONS.clock} 送信中...`;
+    try {
+      const res = await fetch('/api/radar/send-to-matrix-note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          date: radarData.date,
+          item_id: item.id,
+          force: false,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Matrix Note 送信に失敗しました');
+      }
+      const data = await res.json();
+      item.sent_to_matrix = true;
+      item.matrix_note_id = data.note_id || item.matrix_note_id;
+      btn.classList.add('sent');
+      btn.disabled = true;
+      btn.innerHTML = `${RO_ICONS.check} 送信済み`;
+      showToast(data.already_sent ? 'すでに送信済みです' : 'Matrix Note へ送信しました');
+    } catch (err) {
+      showToast(`エラー: ${err.message}`);
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  }
+
+  async function fetchRadarToday() {
+    try {
+      const res = await fetch('/api/radar/today', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Failed to load Radar data');
+      const payload = await res.json();
+      radarDates = payload.dates || [];
+      radarSelectedDate = payload.date || '';
+      radarData = payload.data || null;
+      radarStatus = payload.status || null;
+
+      renderRadarDateSelect();
+      renderRadarStatusBanner(radarStatus);
+      renderRadarDigest();
+      renderRadarItems();
+    } catch (err) {
+      console.warn('Radar today fetch error:', err);
+    }
+  }
+
+  async function fetchRadarByDate(dateStr) {
+    if (!dateStr) {
+      await fetchRadarToday();
+      return;
+    }
+    try {
+      const res = await fetch(`/api/radar/date/${encodeURIComponent(dateStr)}`, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Failed to load Radar date');
+      const payload = await res.json();
+      radarDates = payload.dates || radarDates;
+      radarSelectedDate = payload.date || dateStr;
+      radarData = payload.data || null;
+      radarStatus = payload.status || radarStatus;
+
+      renderRadarDateSelect();
+      renderRadarStatusBanner(radarStatus);
+      renderRadarDigest();
+      renderRadarItems();
+    } catch (err) {
+      showToast(`Radar 読込エラー: ${err.message}`);
+    }
+  }
+
+  async function fetchRadarStatus() {
+    try {
+      const res = await fetch('/api/radar/status', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const prevRunning = !!(radarStatus && radarStatus.running);
+      radarStatus = await res.json();
+      renderRadarStatusBanner(radarStatus);
+      if (prevRunning && !radarStatus.running) {
+        if (radarStatus.phase === 'completed') {
+          showToast(radarStatus.message || 'Radar 収集が完了しました');
+        } else if (radarStatus.phase === 'failed') {
+          showToast(radarStatus.message || 'Radar 収集に失敗しました');
+        }
+        await fetchRadarToday();
+      }
+    } catch (e) {
+      console.warn('Radar status fetch error:', e);
+    }
+  }
+
+  if (radarDateSelect) {
+    radarDateSelect.addEventListener('change', () => {
+      radarSelectedDate = radarDateSelect.value;
+      fetchRadarByDate(radarSelectedDate);
+    });
+  }
+
+  if (btnRadarRun) {
+    btnRadarRun.addEventListener('click', async () => {
+      try {
+        btnRadarRun.disabled = true;
+        const res = await fetch('/api/radar/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ synthesize_audio: true }),
+        });
+        const data = await res.json();
+        if (data.status) {
+          radarStatus = data.status;
+          renderRadarStatusBanner(radarStatus);
+        }
+        showToast(data.message || 'Radar 収集を開始しました');
+        await fetchRadarStatus();
+      } catch (err) {
+        showToast(`実行エラー: ${err.message}`);
+        btnRadarRun.disabled = false;
+      }
+    });
+  }
+
+  if (btnRadarEnqueue) {
+    btnRadarEnqueue.addEventListener('click', async () => {
+      if (!radarData || !radarData.date) return;
+      btnRadarEnqueue.disabled = true;
+      btnRadarEnqueueLabel.textContent = 'キューへ追加中...';
+      try {
+        const res = await fetch('/api/radar/enqueue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ date: radarData.date, force: false }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || 'キュー追加に失敗しました');
+        }
+        const data = await res.json();
+        radarData.enqueued = true;
+        radarData.queue_item_id = (data.item && data.item.id) || radarData.queue_item_id;
+        renderRadarDigest();
+
+        if (queueFilter !== 'unread') {
+          switchQueueFilter('unread');
+        }
+        switchTab('queue');
+        await fetchQueue();
+
+        if (data.item && data.item.id) {
+          const idx = queue.findIndex((it) => it.id === data.item.id);
+          if (idx !== -1 && isItemPlayable(queue[idx])) {
+            loadTrack(idx, true);
+          }
+        }
+        showToast(
+          data.already_enqueued
+            ? 'すでにキューに追加済みです（プレイヤーへ移動）'
+            : data.instant_ready
+            ? 'Radar ダイジェストを再生キューに追加しました'
+            : 'キューに追加しました。音声合成後に再生できます'
+        );
+      } catch (err) {
+        showToast(`エラー: ${err.message}`);
+        renderRadarDigest();
+      }
+    });
+  }
+
+  if (radarFilterRow) {
+    const chips = radarFilterRow.querySelectorAll('.radar-filter-chip');
+    chips.forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const target = chip.dataset.radarFilter || 'all';
+        if (radarFilter === target) return;
+        radarFilter = target;
+        chips.forEach((c) => {
+          const active = c.dataset.radarFilter === target;
+          c.classList.toggle('active', active);
+          c.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        renderRadarItems();
+      });
+    });
+  }
+
+  // -------------------------------------------------------------
   // Initialization & Polling loop for background queue processing
   // -------------------------------------------------------------
   setupBookmarklet();
@@ -2243,6 +2639,9 @@
     }
     if (activeTab === 'curator' || (curatorStatus && curatorStatus.running)) {
       fetchCuratorStatus();
+    }
+    if (activeTab === 'radar' || (radarStatus && radarStatus.running)) {
+      fetchRadarStatus();
     }
   }, 4000);
 
