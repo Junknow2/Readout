@@ -1,5 +1,6 @@
 import concurrent.futures
 import html
+import io
 import json
 import re
 import shutil
@@ -13,6 +14,7 @@ from urllib.parse import urlparse
 
 import feedparser
 import queue_manager
+import ssrf_guard
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -78,11 +80,29 @@ def get_feeds() -> List[Dict[str, Any]]:
     return load_feeds()
 
 
+def _fetch_and_parse_feed(url: str):
+    """Fetch RSS/Atom XML via SSRF-guarded HTTP and parse from memory stream (blocks file:// & local reads)."""
+    resp = ssrf_guard.safe_fetch_url(
+        url,
+        method="GET",
+        headers={
+            "User-Agent": "ReadoutFeedFetcher/1.0",
+            "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+        },
+        timeout=15,
+        max_bytes=5 * 1024 * 1024,
+    )
+    resp.raise_for_status()
+    return feedparser.parse(io.BytesIO(resp.content))
+
+
 def add_feed(url: str) -> Dict[str, Any]:
     """Parse RSS/Atom feed and add it to subscriptions."""
     url = url.strip()
     if not (url.startswith("http://") or url.startswith("https://")):
         raise ValueError("URL must start with http:// or https://")
+
+    ssrf_guard.assert_safe_url(url)
 
     feeds = load_feeds()
 
@@ -91,8 +111,8 @@ def add_feed(url: str) -> Dict[str, Any]:
         if feed.get("url").rstrip("/") == url.rstrip("/"):
             return feed
 
-    # Parse feed to validate and extract title
-    parsed = feedparser.parse(url)
+    # Parse feed to validate and extract title (via SSRF-guarded HTTP fetch)
+    parsed = _fetch_and_parse_feed(url)
     if not parsed.feed and len(parsed.entries) == 0:
         raise ValueError("No valid RSS/Atom feed found at this URL")
 
@@ -157,7 +177,7 @@ def _fetch_single_feed(feed: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     articles = []
     try:
-        parsed = feedparser.parse(feed_url)
+        parsed = _fetch_and_parse_feed(feed_url)
         for entry in parsed.entries[:25]:  # Take up to 25 latest per feed
             title = entry.get("title", "無題の記事").strip()
             link = entry.get("link", "").strip()

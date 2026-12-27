@@ -34,6 +34,7 @@ from google import genai
 from google.genai import types
 import edge_tts
 
+import ssrf_guard
 import usage_tracker
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -854,16 +855,20 @@ def find_next_page_url(current_url: str, html_content: str, current_page_num: in
 
 
 def fetch_page_html(url: str) -> str:
-    """Fetch raw HTML for a URL using trafilatura or requests fallback with proper encoding."""
-    downloaded = trafilatura.fetch_url(url)
-    if not downloaded:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        }
-        resp = requests.get(url, headers=headers, timeout=15)
-        resp.encoding = resp.apparent_encoding or resp.encoding
-        downloaded = resp.text
-    return downloaded
+    """Fetch raw HTML for a URL with per-hop SSRF validation and proper encoding."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    resp = ssrf_guard.safe_fetch_url(
+        url,
+        method="GET",
+        headers=headers,
+        timeout=15,
+        max_bytes=10 * 1024 * 1024,
+    )
+    resp.raise_for_status()
+    resp.encoding = resp.apparent_encoding or resp.encoding
+    return resp.text
 
 
 def extract_single_page(html_content: str, url: str) -> dict:

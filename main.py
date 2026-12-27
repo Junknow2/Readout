@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import html
 import os
+import re
 import secrets
 import sys
 import time
@@ -25,6 +26,7 @@ import poc_pipeline
 import queue_manager
 import curator_engine
 import radar_engine
+import ssrf_guard
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -126,12 +128,20 @@ async def lifespan(_app: FastAPI):
             task.cancel()
 
 
-app = FastAPI(title="Readout", description="Marathon / Running Audio Queue & PWA", lifespan=lifespan)
+app = FastAPI(
+    title="Readout",
+    description="Marathon / Running Audio Queue & PWA",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 # CORS for local dev / PWA
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[],
+    allow_origin_regex=r"^https://([a-z0-9-]+\.)?nocial\.jp$|^http://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -144,50 +154,60 @@ async def security_middleware(request: Request, call_next):
     set_cookie_needed = False
     expected_token = None
 
-    if READOUT_USERNAME and READOUT_PASSWORD:
-        exempt_paths = [
-            "/manifest.json",
-            "/apple-touch-icon.png",
-            "/apple-touch-icon-precomposed.png",
-            "/favicon.ico",
-            "/favicon.png",
-            "/sw.js",
-        ]
-        if path not in exempt_paths and not path.startswith("/static"):
-            authenticated = False
-            expected_token = hashlib.sha256(
-                f"{READOUT_USERNAME}:{READOUT_PASSWORD}:readout_cookie_salt_2026".encode("utf-8")
-            ).hexdigest()
+    exempt_paths = [
+        "/manifest.json",
+        "/apple-touch-icon.png",
+        "/apple-touch-icon-precomposed.png",
+        "/favicon.ico",
+        "/favicon.png",
+        "/sw.js",
+    ]
+    if path not in exempt_paths and not path.startswith("/static"):
+        if not (READOUT_USERNAME and READOUT_PASSWORD):
+            return Response(
+                content="Service Unavailable: Authentication is not configured.\n",
+                status_code=503,
+                headers={"X-Robots-Tag": "noindex, nofollow"},
+                media_type="text/plain",
+            )
 
-            # A. Check cookie (1-year persistent session)
-            cookie_val = request.cookies.get("readout_auth")
-            if cookie_val and secrets.compare_digest(cookie_val, expected_token):
-                authenticated = True
+        authenticated = False
+        expected_token = hashlib.sha256(
+            f"{READOUT_USERNAME}:{READOUT_PASSWORD}:readout_cookie_salt_2026".encode("utf-8")
+        ).hexdigest()
 
-            # B. Check HTTP Basic Auth header
-            if not authenticated:
-                auth_header = request.headers.get("authorization", "")
-                if auth_header.startswith("Basic "):
-                    try:
-                        encoded_creds = auth_header[6:].strip()
-                        decoded_creds = base64.b64decode(encoded_creds).decode("utf-8")
-                        if ":" in decoded_creds:
-                            u, p = decoded_creds.split(":", 1)
-                            user_ok = secrets.compare_digest(u, READOUT_USERNAME)
-                            pass_ok = secrets.compare_digest(p, READOUT_PASSWORD)
-                            if user_ok and pass_ok:
-                                authenticated = True
-                                set_cookie_needed = True
-                    except Exception:
-                        pass
+        # A. Check cookie (1-year persistent session)
+        cookie_val = request.cookies.get("readout_auth")
+        if cookie_val and secrets.compare_digest(cookie_val, expected_token):
+            authenticated = True
 
-            if not authenticated:
-                return Response(
-                    content="Unauthorized: Access to Readout requires authentication.\n",
-                    status_code=401,
-                    headers={"WWW-Authenticate": 'Basic realm="Readout", charset="UTF-8"'},
-                    media_type="text/plain"
-                )
+        # B. Check HTTP Basic Auth header
+        if not authenticated:
+            auth_header = request.headers.get("authorization", "")
+            if auth_header.startswith("Basic "):
+                try:
+                    encoded_creds = auth_header[6:].strip()
+                    decoded_creds = base64.b64decode(encoded_creds).decode("utf-8")
+                    if ":" in decoded_creds:
+                        u, p = decoded_creds.split(":", 1)
+                        user_ok = secrets.compare_digest(u, READOUT_USERNAME)
+                        pass_ok = secrets.compare_digest(p, READOUT_PASSWORD)
+                        if user_ok and pass_ok:
+                            authenticated = True
+                            set_cookie_needed = True
+                except Exception:
+                    pass
+
+        if not authenticated:
+            return Response(
+                content="Unauthorized: Access to Readout requires authentication.\n",
+                status_code=401,
+                headers={
+                    "WWW-Authenticate": 'Basic realm="Readout", charset="UTF-8"',
+                    "X-Robots-Tag": "noindex, nofollow",
+                },
+                media_type="text/plain",
+            )
 
     response = await call_next(request)
 
@@ -271,16 +291,19 @@ class RadarSendToMatrixNoteRequest(BaseModel):
 
 
 def is_pdf_url(url: str) -> bool:
-    """Check if a URL points directly to a PDF resource."""
+    """Check if a URL points directly to a PDF resource (SSRF-validated)."""
+    allowed, _ = ssrf_guard.validate_url_ssrf_sync(url)
+    if not allowed:
+        return False
     clean = url.split("?")[0].split("#")[0].lower()
     if clean.endswith(".pdf"):
         return True
     try:
-        resp = requests.head(
+        resp = ssrf_guard.safe_fetch_url(
             url,
-            allow_redirects=True,
+            method="HEAD",
             timeout=5,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
         )
         content_type = resp.headers.get("content-type", "").lower()
         if "application/pdf" in content_type:
@@ -322,7 +345,13 @@ async def process_item_task(item_id: str, voice: Optional[str] = None, model: Op
                         "お手数ですがPDFを再度アップロードしてください。"
                     )
                 headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-                resp = requests.get(url, headers=headers, timeout=45)
+                resp = ssrf_guard.safe_fetch_url(
+                    url,
+                    method="GET",
+                    headers=headers,
+                    timeout=45,
+                    max_bytes=50 * 1024 * 1024,
+                )
                 resp.raise_for_status()
                 pdf_bytes = resp.content
                 content_type = resp.headers.get("content-type", "")
@@ -546,6 +575,9 @@ async def add_to_queue(payload: AddQueueRequest, background_tasks: BackgroundTas
     url = str(payload.url).strip()
     if not url.startswith("http://") and not url.startswith("https://"):
         raise HTTPException(status_code=400, detail="Invalid URL scheme. Must start with http:// or https://")
+    allowed, block_reason = ssrf_guard.validate_url_ssrf_sync(url)
+    if not allowed:
+        raise HTTPException(status_code=400, detail=block_reason)
 
     is_pdf = is_pdf_url(url)
     item_type = "pdf" if is_pdf else "web"
@@ -612,8 +644,13 @@ async def upload_pdf(
 @app.get("/pdf/{item_id}.pdf")
 async def get_pdf_file(item_id: str):
     """Serve uploaded PDF file."""
-    pdf_file = queue_manager.PDF_DIR / f"{item_id}.pdf"
-    if not pdf_file.exists():
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", item_id):
+        raise HTTPException(status_code=400, detail="Invalid item_id")
+    pdf_dir = queue_manager.PDF_DIR.resolve()
+    pdf_file = (pdf_dir / f"{item_id}.pdf").resolve()
+    if not pdf_file.is_relative_to(pdf_dir):
+        raise HTTPException(status_code=400, detail="Invalid item_id")
+    if not pdf_file.is_file():
         raise HTTPException(status_code=404, detail="PDF not found")
     return FileResponse(
         pdf_file,
@@ -865,6 +902,13 @@ async def add_via_bookmarklet(
     clean_url = str(url).strip()
     if not clean_url.startswith("http://") and not clean_url.startswith("https://"):
         safe_msg = html.escape("無効なURL形式です。http:// または https:// で始まるURLを指定してください。")
+        return HTMLResponse(
+            status_code=400,
+            content=HTML_POPUP_ERROR.replace("{error_message}", safe_msg),
+        )
+    allowed, block_reason = ssrf_guard.validate_url_ssrf_sync(clean_url)
+    if not allowed:
+        safe_msg = html.escape(block_reason)
         return HTMLResponse(
             status_code=400,
             content=HTML_POPUP_ERROR.replace("{error_message}", safe_msg),
@@ -1153,6 +1197,9 @@ async def pick_curator_candidate(
     url = str(payload.url).strip()
     if not url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="Invalid URL scheme. Must start with http:// or https://")
+    allowed, block_reason = ssrf_guard.validate_url_ssrf_sync(url)
+    if not allowed:
+        raise HTTPException(status_code=400, detail=block_reason)
 
     is_pdf = is_pdf_url(url)
     item = queue_manager.add_item(
@@ -1438,8 +1485,13 @@ async def send_radar_item_to_matrix_note(payload: RadarSendToMatrixNoteRequest):
 @app.get("/audio/{filename}")
 async def get_audio_file(filename: str):
     """Stream audio MP3 file with HTTP Range support for seeking."""
-    file_path = OUTPUT_DIR / filename
-    if not file_path.exists():
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.mp3", filename):
+        raise HTTPException(status_code=400, detail="Invalid audio filename")
+    output_dir = OUTPUT_DIR.resolve()
+    file_path = (output_dir / filename).resolve()
+    if not file_path.is_relative_to(output_dir):
+        raise HTTPException(status_code=400, detail="Invalid audio filename")
+    if not file_path.is_file():
         raise HTTPException(status_code=404, detail="Audio file not found")
     return FileResponse(
         file_path,
