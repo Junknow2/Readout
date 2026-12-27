@@ -56,8 +56,14 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 OPENAI_CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions"
+OPENAI_MAX_RETRIES = 3
+OPENAI_RETRY_BACKOFFS = (1.5, 4.0)
+OPENAI_RETRY_AFTER_CAP_SEC = 15.0
+OPENAI_EMPTY_RETRY_MIN_TOKENS = 8192
+OPENAI_EMPTY_RETRY_MAX_TOKENS = 16384
 DEFAULT_TEXT_MODEL = "gpt-6-luna"
 TEXT_FALLBACK_GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+GEMINI_FLASH_LITE_MIN_THINKING_BUDGET = 256
 DEFAULT_PDF_MODEL = "gemini-3.8-flash"
 DEFAULT_MODEL = DEFAULT_TEXT_MODEL
 FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
@@ -994,6 +1000,80 @@ def extract_content_from_url(url: str, max_pages: int = 10) -> dict:
     return extract_multipage_content(url, max_pages=max_pages)
 
 
+def _is_retryable_openai_status(status_code: int) -> bool:
+    """Return True for transient OpenAI HTTP status codes (429 / 5xx)."""
+    return status_code == 429 or 500 <= status_code < 600
+
+
+def _compute_openai_retry_delay(attempt: int, retry_after_header: Optional[str] = None) -> float:
+    """Compute exponential backoff delay (seconds) for OpenAI retry attempt (1-indexed)."""
+    idx = min(max(0, attempt - 1), len(OPENAI_RETRY_BACKOFFS) - 1)
+    delay = OPENAI_RETRY_BACKOFFS[idx]
+    if retry_after_header:
+        try:
+            ra = float(str(retry_after_header).strip())
+            if ra > delay:
+                delay = min(ra, OPENAI_RETRY_AFTER_CAP_SEC)
+        except (TypeError, ValueError):
+            pass
+    return delay
+
+
+def _extract_openai_diagnostics(data: dict) -> dict:
+    """Extract diagnostic metadata from an OpenAI Chat Completions JSON response."""
+    choices = (data or {}).get("choices") or []
+    choice0 = choices[0] if choices and isinstance(choices[0], dict) else {}
+    message0 = choice0.get("message") if isinstance(choice0.get("message"), dict) else {}
+    usage = (data or {}).get("usage") if isinstance((data or {}).get("usage"), dict) else {}
+    comp_details = (
+        usage.get("completion_tokens_details")
+        if isinstance(usage.get("completion_tokens_details"), dict)
+        else {}
+    )
+    return {
+        "finish_reason": choice0.get("finish_reason"),
+        "refusal": message0.get("refusal"),
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "reasoning_tokens": comp_details.get("reasoning_tokens"),
+    }
+
+
+def _format_openai_diagnostics(
+    diag: dict,
+    *,
+    reasoning_effort: str,
+    max_completion_tokens: int,
+) -> str:
+    return (
+        f"finish_reason={diag.get('finish_reason')}, "
+        f"prompt_tokens={diag.get('prompt_tokens')}, "
+        f"completion_tokens={diag.get('completion_tokens')}, "
+        f"reasoning_tokens={diag.get('reasoning_tokens')}, "
+        f"refusal={diag.get('refusal')!r}, "
+        f"reasoning_effort={reasoning_effort!r}, "
+        f"max_completion_tokens={max_completion_tokens}"
+    )
+
+
+def _resolve_gemini_thinking_budget(model: str, thinking_budget: Optional[int]) -> Optional[int]:
+    """
+    Resolve model-compatible Gemini `thinking_budget`.
+    `gemini-3.5-flash-lite` rejects `thinking_budget=0` with HTTP 400 INVALID_ARGUMENT on both v1 and v1beta;
+    map `0 -> 256` (matching SlideBrew's verified production config) so it remains bounded without failing.
+    """
+    if thinking_budget is None:
+        return None
+    if "gemini-3.5-flash-lite" in (model or "").lower() and thinking_budget == 0:
+        return GEMINI_FLASH_LITE_MIN_THINKING_BUDGET
+    return thinking_budget
+
+
+def _is_gemini_invalid_argument_error(exc: Exception) -> bool:
+    msg = str(exc or "")
+    return "INVALID_ARGUMENT" in msg or ("400" in msg and "invalid argument" in msg.lower())
+
+
 def call_openai_chat(
     prompt: str,
     *,
@@ -1003,48 +1083,147 @@ def call_openai_chat(
     response_format: Optional[dict] = None,
     feature: str = "url_rewrite",
     timeout: int = 120,
+    max_retries: int = OPENAI_MAX_RETRIES,
 ) -> str:
     """
     Call OpenAI `/v1/chat/completions` for `gpt-6-luna`.
     Strictly omits `temperature` (HTTP 400 on `gpt-6-luna` if != 1),
-    uses `max_completion_tokens` + `reasoning_effort`, and logs token usage to SQLite.
+    uses `max_completion_tokens` + `reasoning_effort`, retries transient errors
+    (429 / 5xx / timeout / connection error / empty content) with exponential backoff,
+    logs diagnostic metadata on empty/failed responses, and logs token usage to SQLite.
     """
     api_key = OPENAI_API_KEY or os.getenv("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is not set.")
 
-    payload: dict = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_completion_tokens": max_completion_tokens,
-        "reasoning_effort": reasoning_effort,
-    }
-    if response_format is not None:
-        payload["response_format"] = response_format
+    total_attempts = max(1, int(max_retries))
+    current_max_tokens = int(max_completion_tokens)
+    current_reasoning_effort = reasoning_effort
+    last_error: Optional[Exception] = None
 
-    resp = requests.post(
-        OPENAI_CHAT_COMPLETIONS_URL,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=timeout,
-    )
-    if resp.status_code >= 400:
-        err_snippet = (resp.text or "")[:300]
-        raise RuntimeError(f"OpenAI {model} returned HTTP {resp.status_code}: {err_snippet}")
+    for attempt in range(1, total_attempts + 1):
+        payload: dict = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_completion_tokens": current_max_tokens,
+            "reasoning_effort": current_reasoning_effort,
+        }
+        if response_format is not None:
+            payload["response_format"] = response_format
 
-    data = resp.json()
-    usage_tracker.log_openai_response(data, model=model, app="Readout", feature=feature)
+        try:
+            resp = requests.post(
+                OPENAI_CHAT_COMPLETIONS_URL,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=timeout,
+            )
+        except (requests.Timeout, requests.ConnectionError) as net_err:
+            last_error = RuntimeError(f"OpenAI {model} network error: {net_err}")
+            if attempt < total_attempts:
+                delay = _compute_openai_retry_delay(attempt)
+                print(
+                    f"  [!] OpenAI {model} transient network error (attempt {attempt}/{total_attempts}, "
+                    f"feature={feature}): {net_err} — retrying in {delay:.1f}s..."
+                )
+                time.sleep(delay)
+                continue
+            print(
+                f"  [-] OpenAI {model} failed after {total_attempts} attempts "
+                f"(feature={feature}): {net_err}"
+            )
+            raise last_error from net_err
 
-    choices = data.get("choices") or []
-    if not choices:
-        raise RuntimeError(f"OpenAI {model} returned no choices.")
-    content = ((choices[0].get("message") or {}).get("content") or "").strip()
-    if not content:
-        raise RuntimeError(f"OpenAI {model} returned empty content.")
-    return content
+        if resp.status_code >= 400:
+            err_snippet = (resp.text or "")[:300]
+            http_err = RuntimeError(f"OpenAI {model} returned HTTP {resp.status_code}: {err_snippet}")
+            if _is_retryable_openai_status(resp.status_code) and attempt < total_attempts:
+                retry_after = (getattr(resp, "headers", None) or {}).get("Retry-After")
+                delay = _compute_openai_retry_delay(attempt, retry_after_header=retry_after)
+                print(
+                    f"  [!] OpenAI {model} HTTP {resp.status_code} (attempt {attempt}/{total_attempts}, "
+                    f"feature={feature}): {err_snippet} — retrying in {delay:.1f}s..."
+                )
+                time.sleep(delay)
+                last_error = http_err
+                continue
+            raise http_err
+
+        data = resp.json()
+        usage_tracker.log_openai_response(data, model=model, app="Readout", feature=feature)
+
+        choices = data.get("choices") or []
+        diag = _extract_openai_diagnostics(data)
+        diag_str = _format_openai_diagnostics(
+            diag,
+            reasoning_effort=current_reasoning_effort,
+            max_completion_tokens=current_max_tokens,
+        )
+
+        if not choices:
+            last_error = RuntimeError(f"OpenAI {model} returned no choices ({diag_str}).")
+            if attempt < total_attempts:
+                delay = _compute_openai_retry_delay(attempt)
+                print(
+                    f"  [!] OpenAI {model} returned no choices (attempt {attempt}/{total_attempts}, "
+                    f"feature={feature}, {diag_str}) — retrying in {delay:.1f}s..."
+                )
+                time.sleep(delay)
+                continue
+            print(f"  [-] OpenAI {model} returned no choices after {total_attempts} attempts ({diag_str}).")
+            raise last_error
+
+        content = ((choices[0].get("message") or {}).get("content") or "").strip()
+        if content:
+            return content
+
+        if diag.get("refusal"):
+            print(f"  [-] OpenAI {model} refused request (feature={feature}, {diag_str}).")
+            raise RuntimeError(f"OpenAI {model} refused request ({diag_str}).")
+
+        last_error = RuntimeError(f"OpenAI {model} returned empty content ({diag_str}).")
+        if attempt < total_attempts:
+            delay = _compute_openai_retry_delay(attempt)
+            next_max_tokens = current_max_tokens
+            next_reasoning_effort = current_reasoning_effort
+
+            comp_tok = diag.get("completion_tokens") or 0
+            reason_tok = diag.get("reasoning_tokens") or 0
+            budget_exhausted = (
+                diag.get("finish_reason") == "length"
+                or comp_tok >= current_max_tokens
+                or (reason_tok > 0 and reason_tok >= comp_tok)
+            )
+            if budget_exhausted:
+                next_max_tokens = min(
+                    max(current_max_tokens * 2, OPENAI_EMPTY_RETRY_MIN_TOKENS),
+                    OPENAI_EMPTY_RETRY_MAX_TOKENS,
+                )
+
+            if attempt + 1 == total_attempts and current_reasoning_effort != "none":
+                next_reasoning_effort = "none"
+                next_max_tokens = max(next_max_tokens, OPENAI_EMPTY_RETRY_MIN_TOKENS)
+
+            print(
+                f"  [!] OpenAI {model} returned empty content (attempt {attempt}/{total_attempts}, "
+                f"feature={feature}, {diag_str}) — retrying in {delay:.1f}s "
+                f"(next reasoning_effort={next_reasoning_effort!r}, max_completion_tokens={next_max_tokens})..."
+            )
+            current_reasoning_effort = next_reasoning_effort
+            current_max_tokens = next_max_tokens
+            time.sleep(delay)
+            continue
+
+        print(
+            f"  [-] OpenAI {model} returned empty content after {total_attempts} attempts "
+            f"(feature={feature}, {diag_str})."
+        )
+        raise last_error
+
+    raise last_error or RuntimeError(f"OpenAI {model} failed after {total_attempts} attempts.")
 
 
 def call_gemini_text_fallback(
@@ -1056,7 +1235,10 @@ def call_gemini_text_fallback(
     models: Optional[list[str]] = None,
 ) -> tuple[str, str]:
     """
-    Call Gemini text models as fallback with `thinking_budget=0` and log usage.
+    Call Gemini text models as fallback and log usage.
+    Automatically maps `thinking_budget=0 -> 256` for `gemini-3.5-flash-lite` (which rejects `0` with
+    400 INVALID_ARGUMENT on both v1 and v1beta), and retries once without `thinking_config` if a model
+    rejects it with 400 INVALID_ARGUMENT.
     Returns (text, model_used).
     """
     api_key = GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
@@ -1068,22 +1250,51 @@ def call_gemini_text_fallback(
     last_err: Optional[Exception] = None
 
     for g_model in candidates:
-        try:
-            resp = client.models.generate_content(
-                model=g_model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    max_output_tokens=max_output_tokens,
-                    thinking_config=types.ThinkingConfig(thinking_budget=thinking_budget),
-                ),
+        effective_budget = _resolve_gemini_thinking_budget(g_model, thinking_budget)
+        if effective_budget != thinking_budget:
+            print(
+                f"  [*] Gemini {g_model}: adjusting thinking_budget "
+                f"{thinking_budget} -> {effective_budget} for model compatibility."
             )
-            usage_tracker.log_gemini_response(resp, model=g_model, app="Readout", feature=feature)
-            if resp and resp.text and resp.text.strip():
-                return resp.text.strip(), g_model
-            raise RuntimeError(f"Gemini {g_model} returned empty text.")
-        except Exception as e:
-            print(f"  [-] Gemini fallback model {g_model} failed: {e}")
-            last_err = e
+
+        budget_attempts: list[Optional[int]] = [effective_budget]
+        if effective_budget is not None:
+            budget_attempts.append(None)
+
+        for idx, attempt_budget in enumerate(budget_attempts):
+            try:
+                cfg_kwargs: dict = {"max_output_tokens": max_output_tokens}
+                if attempt_budget is not None:
+                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=attempt_budget)
+
+                resp = client.models.generate_content(
+                    model=g_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(**cfg_kwargs),
+                )
+                usage_tracker.log_gemini_response(resp, model=g_model, app="Readout", feature=feature)
+                if resp and resp.text and resp.text.strip():
+                    return resp.text.strip(), g_model
+
+                g_cands = getattr(resp, "candidates", None) or []
+                g_finish = getattr(g_cands[0], "finish_reason", None) if g_cands else None
+                g_um = getattr(resp, "usage_metadata", None)
+                raise RuntimeError(
+                    f"Gemini {g_model} returned empty text "
+                    f"(finish_reason={g_finish}, "
+                    f"candidates_tokens={getattr(g_um, 'candidates_token_count', None)}, "
+                    f"thoughts_tokens={getattr(g_um, 'thoughts_token_count', None)})."
+                )
+            except Exception as e:
+                last_err = e
+                if idx == 0 and len(budget_attempts) > 1 and _is_gemini_invalid_argument_error(e):
+                    print(
+                        f"  [!] Gemini {g_model} returned 400 INVALID_ARGUMENT with thinking_budget={attempt_budget}; "
+                        f"retrying without thinking_config..."
+                    )
+                    continue
+                print(f"  [-] Gemini fallback model {g_model} failed: {e}")
+                break
 
     raise RuntimeError(f"All Gemini fallback models failed. Last error: {last_err}")
 

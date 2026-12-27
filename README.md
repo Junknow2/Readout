@@ -37,12 +37,12 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - **Precision Editorial Audio デザインシステム（`DESIGN.md` / v16）**: `jp-craft-ui`（日本語ゴシック固定・`serif` 禁止・WCAG AA 4.5:1+・最小 `11px`・`tabular-nums`・囲み枠 ≤ 2 層）および Forma の Precision Cyber 思想に基づく刷新。`#0B0F19` マイクログリッド背景、`#111827` / `#131C2E` 面、`#1E3A8A` コバルト構造線、シアン `#38BDF8`（再生中・シークバー・フォーカス）・ライム `#A3E635`（`ONLINE`・準備完了・オフライン済）・オレンジ `#F97316`（注意・失敗シグナル）の小面積アクセント、シャープ角丸（`4〜6px`）、選択的 L 字照準ブラケット、カスタム SVG ロゴ **Signal Bookmark**（ヘッダー横組み `READOUT [AUDIO]` ＆ `static/icon.svg` / `icon-192.png` / `icon-512.png`）、および全 UI 絵文字の `1.5px` 単色線画 SVG 統一を適用（既存 UI 文言は完全保持）。
    - **大型タッチUI**: 揺れや手袋着用時でも誤タップしない特大再生ボタン（高コントラスト `#38BDF8` ソリッド・常時グローなし）、10秒戻し（-10s）/ 30秒送り（+30s）ボタン。
    - **再生速度変更**: 1.0x / 1.25x / 1.5x / 2.0x をワンタップ切り替え。
-   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v18`）**:
+   - **Service Worker (`sw.js`) による完全オフライン再生 ＆ バックグラウンド連続再生安定化（`readout-v19`）**:
      - 静的アセットキャッシュに加え、再生開始・トラック読込時に現在トラック＋次トラック最大 2 件を優先的に CacheStorage へ先読みキャッシュ（`CACHE_AUDIO` 重複排除対応）。
      - 地下鉄や電波圏外のランニングコースでもキャッシュから途切れず再生可能。
-     - CacheStorage からの Range リクエスト（206 Partial Content、末尾バイト範囲およびクランプ対応）ハンドリングを実装。
+     - CacheStorage からの Range リクエスト（206 Partial Content、`blob.slice()` による低メモリ応答・末尾バイト範囲/クランプ対応・`206` レスポンスのキャッシュ汚染防止）ハンドリングを実装。`GET /sw.js` は `Cache-Control: no-cache` で配信し、`<audio>` は `preload="auto"` を設定。
      - 記事間チャイム（`static/audio/transition_chime.mp3`）はバックエンドで各番組 MP3 の冒頭へ焼き込む仕様のため、フロントエンドではフォアグラウンド／バックグラウンド問わず常に次トラックへ直接遷移し、二重鳴りおよび 2 段階 `audio.src` 差し替えによるバックグラウンド中断リスクを解消。
-     - `stalled` / `waiting` 停滞時やバックグラウンド切替直後の `audio.play()` 一時エラーに対する回数制限付き安全リカバリ、およびフォアグラウンド復帰時（`visibilitychange`）の UI・再生状態同期を実装。
+     - ロック画面連続再生時の「新記事 3 秒停止」対策として遷移ガードと遷移直後の一時停止自動復帰、`stalled` / `waiting` 停滞時やバックグラウンド切替直後の `audio.play()` 一時エラーに対する回数制限付き安全リカバリ、およびフォアグラウンド復帰時（`visibilitychange`）の UI・再生状態同期を実装。
    - **MediaSession API 完全連動**:
      - Android / Pixel のロック画面ウィジェット、通知コントロール、および骨伝導イヤホン（Shokz等）の物理ボタン（`play`, `pause`, `seekbackward`, `seekforward`, `previoustrack`, `nexttrack`, `seekto`）と同期。
      - `play` / `playing` / `pause` / `ended` に連動した `playbackState` 更新、および `loadedmetadata` / `durationchange` / `ratechange` / `seeked` / スロットル付き `timeupdate` による `setPositionState` 同期に対応。
@@ -66,7 +66,7 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
      - **優先 RSS 34 媒体（全件 HTTP 200・無料全文検証済み）**: Core 25 媒体（経営・戦略・実務: MIT Sloan Management Review、Harvard Business School Working Knowledge、LSE Business Review、Stanford Social Innovation Review、ProMarket、Harvard Law CorpGov、RIETI、One Useful Thing、Kellogg Insight、First Round Review、California Management Review (CMR Insights)、Commoncog／企業文化・組織開発: Charter (Charter Works)／マーケティング・調査: Ipsos、YouGov US、Pew Research Center、Marketing Dive、Gallup Workplace、Gallup Business、Think with Google、Forrester Blogs、Nielsen Norman Group／テック・AI 戦略: Benedict Evans、IEEE Spectrum、Publickey）、Discovery 6 媒体（Behavioral Scientist、The Conversation、NBER Working Papers、Noahpinion、Freakonomics、Visual Capitalist）、Wild Card 3 媒体（Our World in Data、Asterisk Magazine、Pudding.cool）。各フィード最大 25 件まで走査して既読・スキップ対象・求人/イベント告知等の非記事を除外し、相対パス `link` は `urllib.parse.urljoin` で絶対 URL へ自動正規化した上で未読の上位最大 4 件を取得。
      - **OpenAlex / J-STAGE 日替わりローテーション**: OpenAlex 18 クエリ・J-STAGE 15 クエリ（`pubyearfrom=2020` 指定、書評・学会報告・巻頭言・編集後記等の非論文を除外）を日替わりでローテーション巡回。
      - **検証上限 60 件（媒体別ラウンドロビン配分）＆ 30 日スキップリスト**: Python 側で最大 60 件（各トラック 20 件のバランス配分）を実アクセス・本文検証（404・ログイン壁・ペイウォール・本文不足 800 字未満を機械的に除外し Research Log へ記録）。優先 RSS 候補は `interleave_candidates_round_robin()` により媒体ごとにグループ化し、日付ベースで開始媒体をローテーションした上で 1 媒体 1 件目 ➜ 全媒体一周後に 2 件目…のラウンドロビン順へインターリーブすることで、Core 25 媒体・Discovery 6 媒体・Wild Card 3 媒体が毎日偏りなく検証枠へ回る設計。検証落ち・低スコア（`weighted_score < 2.2`）の URL は `history.json` に 30 日間記録して再取得を防止（`weighted_score >= 2.2` の良記事は除外せず、30 日超過エントリは自動クリーンアップ）。Google Search Grounding は検索クエリ課金防止のためデフォルト無効（`READOUT_ENABLE_SEARCH_GROUNDING=1` 指定時のみ有効化）。
-   - **1〜6章集中（良い記事の発見・選定特化）＆ 3 独立探索 ＆ 7 軸加重評価（`gpt-6-luna` 採用・2,200 字抜粋評価）**: Core / Discovery / Wild Card の 3 トラックを `gpt-6-luna`（`reasoning_effort="low"`、障害時は Gemini `thinking_budget=0` フォールバック）で独立評価（**Wild Card には過去の好みプロファイルを一切渡さず過剰適合を構造的に防止**）。採点時は本文の**冒頭 1,300 字＋末尾 900 字（計 2,200 字、2,200 字以下は重複なく全文）**を投入して論旨と結論の双方を評価。なぜその現象が起きるか・定説の実証検証・流行のその後・成功と失敗の構造差・数年後も価値が残る論考を高く評価し、個別企業のレイオフ・人事・決算・新商品発表・単なる AI ツール紹介・「7つの習慣」系一般論・根拠の薄いトレンド予測は厳しく減点。7 軸加重スコア（問いの深さ 20%、説明力 20%、根拠の質 20%、独自性 15%、長期的価値 10%、好奇心 10%、音声適性 5%）と関心適合度・新規性から枠別選考。
+   - **1〜6章集中（良い記事の発見・選定特化）＆ 3 独立探索 ＆ 7 軸加重評価（`gpt-6-luna` 採用・2,200 字抜粋評価）**: Core / Discovery / Wild Card の 3 トラックを `gpt-6-luna`（`reasoning_effort="low"`、`max_completion_tokens=8192`・指数バックオフリトライ＆診断ログ強化、障害時は Gemini フォールバック。`gemini-3.5-flash-lite` では `thinking_budget=0` を `256` へ自動変換し HTTP 400 を回避）で独立評価（**Wild Card には過去の好みプロファイルを一切渡さず過剰適合を構造的に防止**）。採点時は本文の**冒頭 1,300 字＋末尾 900 字（計 2,200 字、2,200 字以下は重複なく全文）**を投入して論旨と結論の双方を評価。なぜその現象が起きるか・定説の実証検証・流行のその後・成功と失敗の構造差・数年後も価値が残る論考を高く評価し、個別企業のレイオフ・人事・決算・新商品発表・単なる AI ツール紹介・「7つの習慣」系一般論・根拠の薄いトレンド予測は厳しく減点。7 軸加重スコア（問いの深さ 20%、説明力 20%、根拠の質 20%、独自性 15%、長期的価値 10%、好奇心 10%、音声適性 5%）と関心適合度・新規性から枠別選考。
    - **独立 9 パート編成（Core×3 / Discovery×3 / Wild Card×3、Part 4 Connections 廃止）＆ 元記事忠実リライト（`gpt-6-luna`・本文上限 80,000 文字・AI追記/誇張表現禁止）**: Core Deep Dive×3（`part1_core_1/2/3`）、Discovery Deep Dive×3（`part2_discovery_1/2/3`）、Wild Card×3（`part3_wildcard_1/2/3`）の計 9 パートを同一 URL・同一テーマ重複なしで選出（Part 4 の Connections 統合パートは廃止し、良質な記事発見・選定に集中。良質な候補が不足する場合は水増しせず不足を明示。既存の 6 パート / 3 パート形式および旧 `part4_connections` も完全後方互換）。音声原稿は **`gpt-6-luna`（`reasoning_effort="low"`、本文入力上限 80,000 文字 `SCRIPT_BODY_MAX_CHARS` により長文論考の途中切れを防止）により AI による勝手な考察・反論・教訓の追記や「革新的な」「画期的な」「パラダイムシフト」等の誇張表現を完全禁止** し、元記事の内容（問い・主張・根拠・データ・具体例・結論）のみを落ち着いた日本語ナレーション（通常 1,200〜2,800 字＝約 4〜8 分目安・情報量に応じて自然伸縮、冒頭は「{媒体名}、『{日本語タイトル}』。」、一般的な英語・英字略語は無理にカタカナ化せず自然な表記）へ忠実に翻訳・口語化。
    - **エコシステム共通 API 利用台帳への自動記録 (`usage_tracker.py`)**: Web リライト（`url_rewrite`）、PDF 解析（`pdf_rewrite`）、Curator 候補評価（`curator_eval`）・原稿生成（`curator_script`）の全 OpenAI / Gemini API 呼び出しトークン数と USD/JPY コストを `Fal/data/api_usage.db`（SQLite WAL モード）へ非ブロッキングで自動記録。
    - **毎日 03:00 自動事前音声化 ＆ 逐次公開 ＆ 手動「⚡ もう1セット追加」**: Windows タスクスケジューラ `ReadoutDailyCurator` が毎日 `03:00` に起動し、AivisSpeech（morioki・ノーマル、障害時 VOICEPEAK ➜ Edge-TTS フォールバック）で 1 パート完了するごとに `data/curator/daily_YYYY-MM-DD.json` へ即時公開（使用エンジン `tts_engine` も記録）。お出かけ前などにもう 1 セット聴きたいときは `✨ Curator` タブの **`⚡ もう1セット追加`** ボタンから、当日の定期セットを上書きせず **`YYYY-MM-DD_set2`**（さらに実行すれば `_set3`, `_set4` ...）として重複排除済みの新しい 9 本を追加生成可能（プルダウンには `YYYY-MM-DD（追加 #2）` として表示）。14 日より前の未採用 MP3（追加セット含む）および 7 日以上前の既読キュー MP3 は自動削除（JSON・原稿・Research Log・履歴は永久保存）。
@@ -104,7 +104,7 @@ Readout/
 │   │   └── app.js         # PWA クライアントロジック (MediaSession/キャッシュ/Curator/Radar/PDF/URL追加)
 │   ├── icons/             # 192x192, 512x512 PWA アプリアイコン (icon.svg から生成)
 │   ├── manifest.json      # PWA Web App Manifest
-│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v18)
+│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v19)
 ├── templates/
 │   └── index.html         # PWA UI テンプレート (4タブ: 再生キュー / Curator / Radar / 追加 (URL・PDF))
 ├── main.py                # FastAPI メインアプリケーション (Curator/Radar/PDF/キュー/Podcast RSS API)
@@ -116,6 +116,7 @@ Readout/
 ├── queue_manager.py       # キュー永続化マネージャー (PDF削除連動)
 ├── poc_pipeline.py        # 抽出・gpt-6-luna Webリライト・Gemini PDFリライト・AivisSpeech/VOICEPEAK/Edge-TTS パイプライン
 ├── test_aivisspeech_tts.py        # AivisSpeech TTS 統合・フォールバック単体テスト
+├── test_llm_resilience.py         # gpt-6-luna リトライ・診断ログ・Gemini 400 回避単体テスト
 ├── test_curator_verification.py   # Personal Knowledge Curator 自動検証テスト
 ├── test_radar_verification.py     # Radar デイリーレーダー検証テスト
 ├── test_voicepeak_verification.py # VOICEPEAK 統合・音声検証テストスクリプト

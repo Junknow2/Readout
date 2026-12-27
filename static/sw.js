@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readout-v18';
+const CACHE_NAME = 'readout-v19';
 const inFlightAudioCaches = new Set();
 const STATIC_ASSETS = [
   '/',
@@ -37,31 +37,55 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Helper: Handle HTTP Range requests for cached audio files
+// Helper: Handle HTTP Range requests for cached audio files using Blob slicing (low memory)
 async function handleAudioRangeRequest(request, cache) {
   // Check if we have the full file in cache
   const cleanUrl = request.url.split('#')[0];
   const cachedResponse = await cache.match(cleanUrl);
 
-  if (cachedResponse) {
+  if (cachedResponse && cachedResponse.status === 200) {
     const rangeHeader = request.headers.get('range');
+    const contentType = cachedResponse.headers.get('content-type') || 'audio/mpeg';
     if (!rangeHeader) {
-      return cachedResponse;
+      if (cachedResponse.headers.get('accept-ranges') === 'bytes') {
+        return cachedResponse;
+      }
+      const headers = new Headers(cachedResponse.headers);
+      headers.set('Accept-Ranges', 'bytes');
+      return new Response(cachedResponse.body, {
+        status: cachedResponse.status,
+        statusText: cachedResponse.statusText,
+        headers,
+      });
     }
 
-    const arrayBuffer = await cachedResponse.arrayBuffer();
-    const totalBytes = arrayBuffer.byteLength;
-    const parts = rangeHeader.replace(/bytes=/, '').split('-');
+    const blob = await cachedResponse.blob();
+    const totalBytes = blob.size;
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!match) {
+      return new Response(blob, {
+        status: 200,
+        statusText: 'OK',
+        headers: {
+          'Content-Type': contentType,
+          'Content-Length': totalBytes.toString(),
+          'Accept-Ranges': 'bytes',
+        },
+      });
+    }
+
+    const startStr = match[1];
+    const endStr = match[2];
     let start;
     let end;
-    if (parts[0] === '' && parts[1]) {
+    if (startStr === '' && endStr !== '') {
       // Suffix byte range (e.g. bytes=-500)
-      const suffixLen = parseInt(parts[1], 10);
+      const suffixLen = parseInt(endStr, 10);
       start = Math.max(0, totalBytes - suffixLen);
       end = totalBytes - 1;
     } else {
-      start = parseInt(parts[0], 10);
-      end = parts[1] ? Math.min(parseInt(parts[1], 10), totalBytes - 1) : totalBytes - 1;
+      start = startStr === '' ? 0 : parseInt(startStr, 10);
+      end = endStr ? Math.min(parseInt(endStr, 10), totalBytes - 1) : totalBytes - 1;
     }
 
     if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= totalBytes || end < start) {
@@ -72,25 +96,24 @@ async function handleAudioRangeRequest(request, cache) {
       });
     }
 
-    const slicedBuffer = arrayBuffer.slice(start, end + 1);
-    return new Response(slicedBuffer, {
+    const slicedBlob = blob.slice(start, end + 1, contentType);
+    return new Response(slicedBlob, {
       status: 206,
       statusText: 'Partial Content',
       headers: {
-        'Content-Type': 'audio/mpeg',
+        'Content-Type': contentType,
         'Content-Range': `bytes ${start}-${end}/${totalBytes}`,
-        'Content-Length': slicedBuffer.byteLength.toString(),
+        'Content-Length': slicedBlob.size.toString(),
         'Accept-Ranges': 'bytes'
       }
     });
   }
 
-  // Not in cache, try network and cache for next time
+  // Not in cache, try network and cache full 200 responses for next time
   try {
     const networkResponse = await fetch(request);
-    // If it's a full response (200), store a clone in cache
     if (networkResponse.status === 200) {
-      cache.put(cleanUrl, networkResponse.clone());
+      cache.put(cleanUrl, networkResponse.clone()).catch(() => {});
     }
     return networkResponse;
   } catch (err) {
@@ -191,7 +214,7 @@ self.addEventListener('message', (event) => {
         }
         console.log('[SW] Pre-caching audio:', audioUrl);
         const resp = await fetch(audioUrl);
-        if (resp.ok) {
+        if (resp.status === 200) {
           await cache.put(audioUrl, resp);
           // Notify client that caching succeeded
           if (event.source) {

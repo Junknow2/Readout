@@ -16,11 +16,23 @@
   let playAttemptSeq = 0;
   let stallRecoveryTimer = null;
   let stallRecoveryCount = 0;
+  let pendingStallMetadataHandler = null;
+  let isTransitioningTrack = false;
+  let trackTransitionTimer = null;
+  let lastTrackWasBgAutoTransition = false;
+  let lastAutoTransitionPlayingAt = 0;
+  let postTransitionPauseRetries = 0;
+  let postTransitionPauseTimer = null;
   let mediaSessionHandlersBound = false;
-  const CACHE_NAME = 'readout-v18';
-  const MEDIA_SESSION_POS_THROTTLE_MS = 1000;
+  const CACHE_NAME = 'readout-v19';
+  const MEDIA_SESSION_POS_THROTTLE_MS = 2000;
   const STALL_RECOVERY_DELAY_MS = 6000;
   const MAX_STALL_RECOVERIES_PER_TRACK = 3;
+  const TRACK_TRANSITION_GRACE_MS = 4000;
+  const POST_TRANSITION_PAUSE_WINDOW_MS = 12000;
+  const MAX_POST_TRANSITION_PAUSE_RETRIES = 1;
+  const PLAYBACK_DEBUG_LOG_KEY = 'readout_playback_debug_log';
+  const MAX_PLAYBACK_DEBUG_LOGS = 50;
   const autoMarkingListenedIds = new Set();
   const PENDING_LISTENED_STORAGE_KEY = 'readout_pending_listened_ids';
   const pendingListenedIds = loadPendingListenedIds();
@@ -471,7 +483,7 @@
           const match = await cache.match(audioUrl);
           if (match) {
             cachedAudioUrls.add(audioUrl);
-          } else {
+          } else if (!document.hidden) {
             requestAudioCache(audioUrl);
           }
         }
@@ -620,6 +632,7 @@
     if (currentTrackId === itemId) {
       userPaused = true;
       playAttemptSeq += 1;
+      clearTrackTransitionGuard();
       clearStallRecoveryState(true);
       audio.pause();
       isPlaying = false;
@@ -723,6 +736,7 @@
       if (currentTrackId === itemId) {
         userPaused = true;
         playAttemptSeq += 1;
+        clearTrackTransitionGuard();
         clearStallRecoveryState(true);
         audio.pause();
         isPlaying = false;
@@ -744,10 +758,63 @@
     return item.status === 'ready' || item.status === 'listened';
   }
 
+  function logPlaybackEvent(eventName, detail = {}) {
+    try {
+      const entry = {
+        ts: new Date().toISOString(),
+        ev: eventName,
+        id: currentTrackId || null,
+        t: Number.isFinite(audio.currentTime) ? Number(audio.currentTime.toFixed(2)) : null,
+        dur: Number.isFinite(audio.duration) ? Number(audio.duration.toFixed(2)) : null,
+        rs: audio.readyState,
+        ns: audio.networkState,
+        p: audio.paused,
+        e: audio.ended,
+        vis: document.visibilityState,
+        up: userPaused,
+        tr: isTransitioningTrack,
+        ...detail,
+      };
+      const raw = localStorage.getItem(PLAYBACK_DEBUG_LOG_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      const arr = Array.isArray(list) ? list : [];
+      arr.push(entry);
+      if (arr.length > MAX_PLAYBACK_DEBUG_LOGS) {
+        arr.splice(0, arr.length - MAX_PLAYBACK_DEBUG_LOGS);
+      }
+      localStorage.setItem(PLAYBACK_DEBUG_LOG_KEY, JSON.stringify(arr));
+    } catch (_) {}
+  }
+
+  function clearTrackTransitionGuard() {
+    isTransitioningTrack = false;
+    if (trackTransitionTimer) {
+      clearTimeout(trackTransitionTimer);
+      trackTransitionTimer = null;
+    }
+    if (postTransitionPauseTimer) {
+      clearTimeout(postTransitionPauseTimer);
+      postTransitionPauseTimer = null;
+    }
+  }
+
+  function beginTrackTransitionGuard() {
+    clearTrackTransitionGuard();
+    isTransitioningTrack = true;
+    trackTransitionTimer = setTimeout(() => {
+      trackTransitionTimer = null;
+      isTransitioningTrack = false;
+    }, TRACK_TRANSITION_GRACE_MS);
+  }
+
   function clearStallRecoveryState(resetCount = false) {
     if (stallRecoveryTimer) {
       clearTimeout(stallRecoveryTimer);
       stallRecoveryTimer = null;
+    }
+    if (pendingStallMetadataHandler) {
+      audio.removeEventListener('loadedmetadata', pendingStallMetadataHandler);
+      pendingStallMetadataHandler = null;
     }
     if (resetCount) {
       stallRecoveryCount = 0;
@@ -833,6 +900,8 @@
       }
 
       console.warn(`[App] audio.play() failed (${reason}):`, err);
+      logPlaybackEvent('play_failed', { reason, errName: errName || 'Error', msg: err && err.message ? err.message : String(err) });
+      clearTrackTransitionGuard();
       isPlaying = false;
       updatePlayPauseUI();
       syncMediaSessionPlaybackState(currentTrackId && audio.src ? 'paused' : 'none');
@@ -881,8 +950,15 @@
 
       if (audio.readyState < 2 || audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
         const currentSrc = audio.src;
+        if (pendingStallMetadataHandler) {
+          audio.removeEventListener('loadedmetadata', pendingStallMetadataHandler);
+          pendingStallMetadataHandler = null;
+        }
         const onMetadataRestored = () => {
           audio.removeEventListener('loadedmetadata', onMetadataRestored);
+          if (pendingStallMetadataHandler === onMetadataRestored) {
+            pendingStallMetadataHandler = null;
+          }
           if (currentTrackId !== trackedId || userPaused) return;
           if (resumeTime > 0 && Number.isFinite(audio.duration) && resumeTime < audio.duration) {
             try {
@@ -891,13 +967,16 @@
               console.warn('[App] Failed to restore resumeTime:', e);
             }
           }
+          audio.defaultPlaybackRate = targetRate;
           audio.playbackRate = targetRate;
           safePlayAudio('stall-reload', { maxRetries: 1, retryDelayMs: 600, allowRetryOnNotAllowed: true });
         };
+        pendingStallMetadataHandler = onMetadataRestored;
         audio.addEventListener('loadedmetadata', onMetadataRestored);
         audio.src = currentSrc;
         audio.load();
       } else {
+        audio.defaultPlaybackRate = targetRate;
         audio.playbackRate = targetRate;
         safePlayAudio('stall-resume', { maxRetries: 1, retryDelayMs: 600, allowRetryOnNotAllowed: true });
       }
@@ -917,14 +996,28 @@
     }
 
     const fromBackgroundTransition = !!options.fromBackgroundTransition;
+    const targetSpeed = speeds[currentSpeedIdx] || 1.0;
     clearStallRecoveryState(true);
     playAttemptSeq += 1;
+    postTransitionPauseRetries = 0;
+    lastAutoTransitionPlayingAt = 0;
+    lastTrackWasBgAutoTransition = !!(autoPlay && fromBackgroundTransition);
     currentIndex = index;
     currentTrackId = item.id;
     currentTrackItem = item;
     const audioUrl = `/audio/${item.audio_filename}`;
+
+    if (autoPlay) {
+      userPaused = false;
+      beginTrackTransitionGuard();
+      syncMediaSessionPlaybackState('playing');
+    } else {
+      clearTrackTransitionGuard();
+    }
+
     audio.src = audioUrl;
-    audio.playbackRate = speeds[currentSpeedIdx];
+    audio.defaultPlaybackRate = targetSpeed;
+    audio.playbackRate = targetSpeed;
 
     playerTitle.textContent = item.title;
     playerSummary.textContent = item.summary || 'サマリーなし';
@@ -938,7 +1031,7 @@
     precacheUpcomingAudio(index, 2);
 
     if (autoPlay) {
-      userPaused = false;
+      logPlaybackEvent('loadTrack_play', { fromBg: fromBackgroundTransition, cached: cachedAudioUrls.has(audioUrl) });
       safePlayAudio(fromBackgroundTransition ? 'bg-transition' : 'loadTrack', {
         maxRetries: fromBackgroundTransition ? 3 : 2,
         retryDelayMs: 500,
@@ -955,6 +1048,10 @@
   function resetPlayer() {
     userPaused = true;
     playAttemptSeq += 1;
+    lastTrackWasBgAutoTransition = false;
+    lastAutoTransitionPlayingAt = 0;
+    postTransitionPauseRetries = 0;
+    clearTrackTransitionGuard();
     clearStallRecoveryState(true);
     currentIndex = -1;
     currentTrackId = null;
@@ -1002,6 +1099,7 @@
     } else {
       userPaused = true;
       playAttemptSeq += 1;
+      clearTrackTransitionGuard();
       clearStallRecoveryState();
       audio.pause();
       isPlaying = false;
@@ -1053,6 +1151,7 @@
   function cycleSpeed() {
     currentSpeedIdx = (currentSpeedIdx + 1) % speeds.length;
     const speed = speeds[currentSpeedIdx];
+    audio.defaultPlaybackRate = speed;
     audio.playbackRate = speed;
     btnSpeed.textContent = `${speed.toFixed(speed % 1 === 0 ? 1 : 2)}x`;
     syncMediaSessionPositionState(true);
@@ -1082,14 +1181,64 @@
   });
 
   audio.addEventListener('playing', () => {
+    const targetRate = speeds[currentSpeedIdx] || 1.0;
+    if (audio.playbackRate !== targetRate) {
+      audio.defaultPlaybackRate = targetRate;
+      audio.playbackRate = targetRate;
+    }
+    if (lastTrackWasBgAutoTransition && lastAutoTransitionPlayingAt === 0) {
+      lastAutoTransitionPlayingAt = Date.now();
+    }
+    clearTrackTransitionGuard();
     isPlaying = true;
     updatePlayPauseUI();
     clearStallRecoveryState();
     syncMediaSessionPlaybackState('playing');
     syncMediaSessionPositionState(true);
+    logPlaybackEvent('playing');
   });
 
   audio.addEventListener('pause', () => {
+    logPlaybackEvent('pause');
+
+    // During an intentional src swap, keep MediaSession 'playing' so Android doesn't drop AudioFocus
+    if (isTransitioningTrack && !userPaused && !audio.ended) {
+      return;
+    }
+
+    // One-shot guarded recovery if OS/browser briefly pauses right after a locked-screen auto-transition
+    const withinPostTransitionWindow =
+      (Number.isFinite(audio.currentTime) && audio.currentTime < 12) ||
+      (lastAutoTransitionPlayingAt > 0 && Date.now() - lastAutoTransitionPlayingAt < POST_TRANSITION_PAUSE_WINDOW_MS);
+    if (
+      !userPaused &&
+      !audio.ended &&
+      lastTrackWasBgAutoTransition &&
+      document.hidden &&
+      withinPostTransitionWindow &&
+      postTransitionPauseRetries < MAX_POST_TRANSITION_PAUSE_RETRIES &&
+      currentTrackId &&
+      audio.src
+    ) {
+      postTransitionPauseRetries += 1;
+      const trackedId = currentTrackId;
+      logPlaybackEvent('post_transition_pause_retry', { attempt: postTransitionPauseRetries });
+      if (postTransitionPauseTimer) {
+        clearTimeout(postTransitionPauseTimer);
+      }
+      postTransitionPauseTimer = setTimeout(() => {
+        postTransitionPauseTimer = null;
+        if (userPaused || audio.ended || currentTrackId !== trackedId || !audio.src) return;
+        if (!audio.paused) return;
+        safePlayAudio('post-transition-pause', {
+          maxRetries: 2,
+          retryDelayMs: 400,
+          allowRetryOnNotAllowed: true,
+        });
+      }, 150);
+      return;
+    }
+
     isPlaying = false;
     updatePlayPauseUI();
     clearStallRecoveryState();
@@ -1100,6 +1249,11 @@
   });
 
   audio.addEventListener('loadedmetadata', () => {
+    const targetRate = speeds[currentSpeedIdx] || 1.0;
+    if (audio.defaultPlaybackRate !== targetRate || audio.playbackRate !== targetRate) {
+      audio.defaultPlaybackRate = targetRate;
+      audio.playbackRate = targetRate;
+    }
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
       timeDuration.textContent = formatTime(audio.duration);
     }
@@ -1122,10 +1276,12 @@
   });
 
   audio.addEventListener('waiting', () => {
+    logPlaybackEvent('waiting');
     scheduleStallRecovery('waiting');
   });
 
   audio.addEventListener('stalled', () => {
+    logPlaybackEvent('stalled');
     scheduleStallRecovery('stalled');
   });
 
@@ -1143,9 +1299,11 @@
   });
 
   audio.addEventListener('error', () => {
+    logPlaybackEvent('error', { errCode: audio.error ? audio.error.code : null });
     if (!userPaused && currentTrackId && audio.src && stallRecoveryCount < MAX_STALL_RECOVERIES_PER_TRACK) {
       scheduleStallRecovery('error');
     } else {
+      clearTrackTransitionGuard();
       isPlaying = false;
       updatePlayPauseUI();
       syncMediaSessionPlaybackState(currentTrackId && audio.src ? 'paused' : 'none');
@@ -1153,10 +1311,8 @@
   });
 
   audio.addEventListener('ended', () => {
+    logPlaybackEvent('ended');
     clearStallRecoveryState();
-
-    isPlaying = false;
-    updatePlayPauseUI();
 
     const finishedId = currentTrackId;
     const finishedItem =
@@ -1179,8 +1335,9 @@
       }
     }
 
-    // 1. Auto-mark finished unread track as listened (既読) and update local UI immediately
+    // 1. Update local queue state for the finished track (defer network POST until after next track starts)
     let removedFromView = false;
+    let shouldMarkListened = false;
     if (finishedId && (!finishedItem || finishedItem.status !== 'listened')) {
       if (finishedItem) {
         finishedItem.status = 'listened';
@@ -1191,27 +1348,40 @@
         queue = queue.filter(it => it.id !== finishedId);
         removedFromView = true;
       }
-      renderQueue();
-      autoMarkTrackListened(finishedId);
+      shouldMarkListened = true;
     }
 
-    // 2. Auto-advance directly to next ready track (transition chime is baked into the head of each track MP3)
+    // 2. Auto-advance directly to next ready track FIRST (transition chime is baked into the head of each track MP3)
     if (nextItem) {
       currentTrackId = nextItem.id;
       currentTrackItem = nextItem;
       currentIndex = queue.findIndex(it => it.id === nextItem.id);
-      renderQueue();
       if (currentIndex !== -1) {
         loadTrack(currentIndex, true, {
           fromBackgroundTransition: document.hidden || document.visibilityState !== 'visible',
         });
       } else {
+        clearTrackTransitionGuard();
+        isPlaying = false;
+        updatePlayPauseUI();
         syncMediaSessionPlaybackState('none');
+        renderQueue();
       }
     } else if (removedFromView) {
+      isPlaying = false;
+      updatePlayPauseUI();
       resetPlayer();
     } else {
+      clearTrackTransitionGuard();
+      isPlaying = false;
+      updatePlayPauseUI();
       syncMediaSessionPlaybackState('none');
+      renderQueue();
+    }
+
+    // 3. Persist finished track's listened state after next track play() has already been kicked off
+    if (shouldMarkListened) {
+      autoMarkTrackListened(finishedId);
     }
   });
 
@@ -1290,6 +1460,7 @@
     setMediaSessionActionHandlerSafe('pause', () => {
       userPaused = true;
       playAttemptSeq += 1;
+      clearTrackTransitionGuard();
       clearStallRecoveryState();
       audio.pause();
       isPlaying = false;

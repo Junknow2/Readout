@@ -462,7 +462,7 @@ def _call_gemini_text(
     max_output_tokens: int = 8192,
     feature: str = "curator_eval",
 ) -> str:
-    """Call Gemini fallback (`gemini-3.5-flash-lite` -> `gemini-3.5-flash`) with `thinking_budget=0` and log usage."""
+    """Call Gemini fallback (`gemini-3.5-flash-lite` -> `gemini-3.5-flash`); `poc_pipeline` auto-maps `thinking_budget=0 -> 256` for `gemini-3.5-flash-lite`."""
     text, _used_model = poc_pipeline.call_gemini_text_fallback(
         prompt,
         max_output_tokens=max_output_tokens,
@@ -736,7 +736,7 @@ def _evaluate_track(
     try:
         raw = _call_llm_text(
             prompt,
-            max_completion_tokens=4096,
+            max_completion_tokens=8192,
             feature="curator_eval",
         )
         parsed = _extract_json_block(raw)

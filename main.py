@@ -514,7 +514,10 @@ async def service_worker():
         return FileResponse(
             sw_file,
             media_type="application/javascript",
-            headers={"Service-Worker-Allowed": "/"},
+            headers={
+                "Service-Worker-Allowed": "/",
+                "Cache-Control": "no-cache",
+            },
         )
     raise HTTPException(status_code=404, detail="Service worker not found")
 
