@@ -8,6 +8,7 @@ so logging failures never interrupt Readout audio pipelines or Daily Curator run
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -36,19 +37,71 @@ DB_PATH = Path(os.getenv("API_USAGE_DB_PATH", str(DEFAULT_DB_PATH)))
 _DB_INIT_LOCK = threading.Lock()
 _INITIALIZED_PATHS: set[str] = set()
 
-# Per-1M token pricing in USD:
-#   OpenAI: (uncached_input_per_1m, cached_input_per_1m, output_per_1m)
-#   Gemini: (uncached_input_per_1m, cached_input_per_1m, output_and_thoughts_per_1m)
+# Shared single-source-of-truth pricing config (Dev/shared/api_pricing.json)
+SHARED_PRICING_PATH = DEV_ROOT_DIR / "shared" / "api_pricing.json"
+_PRICING_CACHE: Dict[str, Any] = {"mtime": None, "data": None}
+_PRICING_LOCK = threading.Lock()
+
+# Fallback per-1M token pricing in USD (mirrors shared/api_pricing.json)
 OPENAI_PRICING_PER_1M: Dict[str, Tuple[float, float, float]] = {
-    "gpt-6-luna": (0.10, 0.01, 0.50),
+    "gpt-6-luna": (0.125, 0.01, 0.50),
+    "gpt-6.1-terra": (1.25, 0.05, 5.00),
+    "gpt-5.4-mini": (0.75, 0.075, 4.50),
 }
 
 GEMINI_PRICING_PER_1M: Dict[str, Tuple[float, float, float]] = {
     "gemini-3.8-flash": (0.75, 0.075, 3.75),
-    "gemini-3.5-flash": (1.50, 0.15, 9.00),
-    "gemini-3.5-flash-lite": (0.25, 0.025, 1.50),
+    "gemini-3.7-flash": (0.75, 0.075, 3.75),
+    "gemini-3.6-flash": (0.75, 0.075, 3.75),
+    "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
+    "gemini-3.1-flash-lite-preview": (0.25, 0.025, 1.50),
     "gemini-3.1-flash-lite": (0.25, 0.025, 1.50),
+    "gemini-3.5-flash": (1.50, 0.15, 9.00),
+    "gemini-embedding-001": (0.15, 0.15, 0.00),
+    "gemini-embedding-2": (0.15, 0.15, 0.00),
+    "gemini-2.5-flash-lite": (0.10, 0.01, 0.40),
+    "gemini-2.5-flash": (0.30, 0.03, 2.50),
 }
+
+_FALLBACK_SCHEDULE: Dict[str, Tuple[Tuple[str, Tuple[float, float, float]], ...]] = {
+    "gemini-3.8-flash": (("2027-01-01", (1.50, 0.15, 7.50)),),
+    "gemini-3.7-flash": (("2027-01-01", (1.50, 0.15, 7.50)),),
+}
+
+
+def _load_shared_pricing() -> Optional[Dict[str, Any]]:
+    try:
+        if not SHARED_PRICING_PATH.exists():
+            return None
+        mtime = SHARED_PRICING_PATH.stat().st_mtime
+        with _PRICING_LOCK:
+            if _PRICING_CACHE["mtime"] == mtime and _PRICING_CACHE["data"] is not None:
+                return _PRICING_CACHE["data"]
+            raw = json.loads(SHARED_PRICING_PATH.read_text(encoding="utf-8"))
+            _PRICING_CACHE["mtime"] = mtime
+            _PRICING_CACHE["data"] = raw
+            return raw
+    except Exception:
+        return None
+
+
+def _apply_schedule(
+    base_rates: Tuple[float, float, float],
+    schedule: Any,
+    as_of_date: str,
+) -> Tuple[float, float, float]:
+    rates = base_rates
+    if not schedule:
+        return rates
+    target = (as_of_date or "")[:10]
+    for item in sorted(schedule, key=lambda x: str(x.get("from", "") if isinstance(x, dict) else x[0])):
+        if isinstance(item, dict):
+            eff_from, r = str(item.get("from") or "")[:10], item.get("rates")
+        else:
+            eff_from, r = str(item[0])[:10], item[1]
+        if eff_from and isinstance(r, (list, tuple)) and len(r) == 3 and target >= eff_from:
+            rates = (float(r[0]), float(r[1]), float(r[2]))
+    return rates
 
 CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS api_usage_logs (
@@ -70,16 +123,55 @@ CREATE TABLE IF NOT EXISTS api_usage_logs (
 
 
 def get_usd_jpy_rate() -> float:
-    try:
-        return float(os.getenv("USD_JPY_RATE", "155.0"))
-    except (TypeError, ValueError):
-        return 155.0
+    raw = os.getenv("USD_JPY_RATE")
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    shared = _load_shared_pricing()
+    if shared and shared.get("usd_jpy_rate"):
+        try:
+            val = float(shared["usd_jpy_rate"])
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    return 159.2
 
 
-def _resolve_model_rates(provider: str, model: str) -> Tuple[float, float, float]:
+def _resolve_model_rates(
+    provider: str,
+    model: str,
+    as_of_date: Optional[str] = None,
+) -> Tuple[float, float, float]:
     """Return (uncached_in_per_1m, cached_in_per_1m, out_per_1m) in USD."""
     prov = (provider or "").strip().lower()
     m = (model or "").strip().lower()
+    if m.startswith("models/"):
+        m = m[len("models/") :]
+    date_key = (as_of_date or datetime.now(JST).strftime("%Y-%m-%d"))[:10]
+
+    shared = _load_shared_pricing()
+    if shared and isinstance(shared.get("models"), list):
+        for entry in shared["models"]:
+            prefix = str(entry.get("prefix") or "").strip().lower()
+            rates = entry.get("rates")
+            if prefix and isinstance(rates, list) and len(rates) == 3:
+                if m == prefix or m.startswith(prefix):
+                    base = (float(rates[0]), float(rates[1]), float(rates[2]))
+                    return _apply_schedule(base, entry.get("schedule"), date_key)
+        if prov == "openai" or m.startswith("gpt-"):
+            fb = shared.get("fallback_openai") or [0.125, 0.01, 0.50]
+            return float(fb[0]), float(fb[1]), float(fb[2])
+        fb_gm = shared.get("fallback_gemini") or [0.75, 0.075, 3.75]
+        return _apply_schedule(
+            (float(fb_gm[0]), float(fb_gm[1]), float(fb_gm[2])),
+            shared.get("fallback_gemini_schedule"),
+            date_key,
+        )
 
     if prov == "openai" or m.startswith("gpt-"):
         if m in OPENAI_PRICING_PER_1M:
@@ -89,18 +181,14 @@ def _resolve_model_rates(provider: str, model: str) -> Tuple[float, float, float
                 return rates
         return OPENAI_PRICING_PER_1M["gpt-6-luna"]
 
-    # Gemini models (match exact or version-suffixed IDs; check flash-lite before flash)
-    if m in GEMINI_PRICING_PER_1M:
-        return GEMINI_PRICING_PER_1M[m]
-    for key in (
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.5-flash",
-    ):
-        if key in m:
-            return GEMINI_PRICING_PER_1M[key]
-    return GEMINI_PRICING_PER_1M["gemini-3.8-flash"]
+    for key, rates in GEMINI_PRICING_PER_1M.items():
+        if m == key or m.startswith(key):
+            return _apply_schedule(rates, _FALLBACK_SCHEDULE.get(key), date_key)
+    return _apply_schedule(
+        GEMINI_PRICING_PER_1M["gemini-3.8-flash"],
+        _FALLBACK_SCHEDULE.get("gemini-3.8-flash"),
+        date_key,
+    )
 
 
 def calculate_cost(
@@ -111,6 +199,7 @@ def calculate_cost(
     output_tokens: int = 0,
     thinking_tokens: int = 0,
     usd_jpy_rate: Optional[float] = None,
+    as_of_date: Optional[str] = None,
 ) -> Tuple[float, float]:
     """
     Calculate (cost_usd, cost_jpy) for an API call.
@@ -127,7 +216,7 @@ def calculate_cost(
     out_tok = max(0, int(output_tokens or 0))
     think_tok = max(0, int(thinking_tokens or 0))
 
-    in_rate, cached_rate, out_rate = _resolve_model_rates(prov, model)
+    in_rate, cached_rate, out_rate = _resolve_model_rates(prov, model, as_of_date=as_of_date)
 
     if prov == "openai" or (model or "").lower().startswith("gpt-"):
         billable_out_tok = out_tok
