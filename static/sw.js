@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readout-v19';
+const CACHE_NAME = 'readout-v20';
 const inFlightAudioCaches = new Set();
 const STATIC_ASSETS = [
   '/',
@@ -126,8 +126,14 @@ async function handleAudioRangeRequest(request, cache) {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // 1. Audio file requests (/audio/*)
-  if (url.pathname.startsWith('/audio/')) {
+  // 1. Audio file requests (/audio/* and /api/radar/audio/*)
+  // Online: bypass Service Worker so the browser uses native HTTP Range streaming directly.
+  // Offline: fall back to CacheStorage Range handler.
+  if (url.pathname.startsWith('/audio/') || url.pathname.startsWith('/api/radar/audio/')) {
+    const isOffline = Boolean(self.navigator && self.navigator.onLine === false);
+    if (!isOffline) {
+      return;
+    }
     event.respondWith(
       caches.open(CACHE_NAME).then((cache) => handleAudioRangeRequest(event.request, cache))
     );

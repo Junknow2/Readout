@@ -2628,3 +2628,57 @@ textarea {
     font-size: 11.5px;
   }
 }
+
+/* ==========================================================================
+   Subtle Footer: Version & Playback Debug Log
+   ========================================================================== */
+.app-footer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ro-border-subtle);
+}
+
+.app-version-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ro-text-muted);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.btn-debug-log {
+  background: transparent;
+  color: var(--ro-text-muted);
+  border: 1px solid var(--ro-border-subtle);
+  border-radius: var(--ro-radius-sm);
+  padding: 5px 10px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.btn-debug-log:hover {
+  color: var(--ro-text-secondary);
+  border-color: var(--ro-border-default);
+  background: var(--ro-surface);
+}
+
+.btn-debug-log:focus-visible {
+  outline: 1px solid var(--ro-cyan);
+  outline-offset: 2px;
+}
+
+.btn-debug-log:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

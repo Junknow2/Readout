@@ -24,15 +24,17 @@
   let postTransitionPauseRetries = 0;
   let postTransitionPauseTimer = null;
   let mediaSessionHandlersBound = false;
-  const CACHE_NAME = 'readout-v19';
+  const APP_VERSION = 'v20';
+  const CACHE_NAME = 'readout-v20';
   const MEDIA_SESSION_POS_THROTTLE_MS = 2000;
   const STALL_RECOVERY_DELAY_MS = 6000;
   const MAX_STALL_RECOVERIES_PER_TRACK = 3;
-  const TRACK_TRANSITION_GRACE_MS = 4000;
+  const TRACK_TRANSITION_GRACE_MS = 15000;
+  const TRACK_TRANSITION_CLEAR_TIME_SEC = 10;
   const POST_TRANSITION_PAUSE_WINDOW_MS = 12000;
   const MAX_POST_TRANSITION_PAUSE_RETRIES = 1;
   const PLAYBACK_DEBUG_LOG_KEY = 'readout_playback_debug_log';
-  const MAX_PLAYBACK_DEBUG_LOGS = 50;
+  const MAX_PLAYBACK_DEBUG_LOGS = 80;
   const autoMarkingListenedIds = new Set();
   const PENDING_LISTENED_STORAGE_KEY = 'readout_pending_listened_ids';
   const pendingListenedIds = loadPendingListenedIds();
@@ -149,6 +151,7 @@
   const btnSeekForward = document.getElementById('btn-seek-forward');
   const btnPrev = document.getElementById('btn-prev');
   const btnNext = document.getElementById('btn-next');
+  const btnSendPlaybackLog = document.getElementById('btn-send-playback-log');
 
   // -------------------------------------------------------------
   // PWA Service Worker Registration & Offline Detection
@@ -295,8 +298,17 @@
   });
   window.addEventListener('offline', updateNetworkStatus);
   document.addEventListener('visibilitychange', () => {
+    logPlaybackEvent('visibilitychange', { hidden: document.hidden });
     if (document.visibilityState === 'visible') {
       syncPlaybackUIWithAudio();
+      if (!userPaused && audio.paused && !audio.ended && currentTrackId && audio.src) {
+        logPlaybackEvent('visibility_auto_resume');
+        safePlayAudio('visibility-resume', {
+          maxRetries: 1,
+          retryDelayMs: 400,
+          allowRetryOnNotAllowed: true,
+        });
+      }
       flushPendingListened({ minIntervalMs: 1500 }).then((res) => {
         if (res && res.syncedCount > 0) {
           fetchQueue({ skipFlush: true });
@@ -439,13 +451,13 @@
     }
   }
 
-  async function precacheUpcomingAudio(startIndex = currentIndex, lookaheadCount = 2) {
-    if (!('caches' in window) || startIndex < 0 || queue.length === 0) return;
+  async function precacheUpcomingAudio(startIndex = currentIndex, lookaheadCount = 1) {
+    if (!('caches' in window) || document.hidden || startIndex < 0 || queue.length === 0) return;
     try {
       const targetUrls = [];
       let collected = 0;
-      const maxTargets = 1 + Math.max(0, lookaheadCount);
-      for (let i = startIndex; i < queue.length && collected < maxTargets; i++) {
+      const maxTargets = Math.max(0, lookaheadCount);
+      for (let i = startIndex + 1; i < queue.length && collected < maxTargets; i++) {
         const item = queue[i];
         if (
           item &&
@@ -483,8 +495,6 @@
           const match = await cache.match(audioUrl);
           if (match) {
             cachedAudioUrls.add(audioUrl);
-          } else if (!document.hidden) {
-            requestAudioCache(audioUrl);
           }
         }
       }
@@ -758,6 +768,79 @@
     return item.status === 'ready' || item.status === 'listened';
   }
 
+  function getPlaybackDebugEvents() {
+    try {
+      const raw = localStorage.getItem(PLAYBACK_DEBUG_LOG_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function getServiceWorkerStateLabel() {
+    if (!('serviceWorker' in navigator)) return 'unsupported';
+    try {
+      const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+      if (!reg) return navigator.serviceWorker.controller ? 'controlled_no_reg' : 'unregistered';
+      if (reg.active) return reg.waiting ? 'active+waiting' : 'active';
+      if (reg.waiting) return 'waiting';
+      if (reg.installing) return 'installing';
+      return 'registered';
+    } catch (_) {
+      return 'unknown';
+    }
+  }
+
+  async function sendPlaybackDebugLog() {
+    if (!btnSendPlaybackLog) return;
+    const origHtml = btnSendPlaybackLog.innerHTML;
+    btnSendPlaybackLog.disabled = true;
+    btnSendPlaybackLog.textContent = '送信中...';
+    try {
+      const events = getPlaybackDebugEvents();
+      const swState = await getServiceWorkerStateLabel();
+      const payload = {
+        appVersion: APP_VERSION,
+        cacheName: CACHE_NAME,
+        swState,
+        onLine: navigator.onLine,
+        userAgent: navigator.userAgent,
+        snapshot: {
+          currentTrackId: currentTrackId || null,
+          currentTime: Number.isFinite(audio.currentTime) ? Number(audio.currentTime.toFixed(2)) : null,
+          duration: Number.isFinite(audio.duration) ? Number(audio.duration.toFixed(2)) : null,
+          paused: audio.paused,
+          ended: audio.ended,
+          readyState: audio.readyState,
+          networkState: audio.networkState,
+          visibilityState: document.visibilityState,
+          userPaused,
+          isTransitioningTrack,
+        },
+        events,
+      };
+      const res = await fetch('/api/debug/playback-log', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      showToast(`再生ログを送信しました（${data.saved_events ?? events.length}件）`);
+    } catch (err) {
+      console.warn('[App] Failed to send playback debug log:', err);
+      showToast(`ログ送信に失敗しました: ${err.message}`);
+    } finally {
+      btnSendPlaybackLog.disabled = false;
+      btnSendPlaybackLog.innerHTML = origHtml;
+    }
+  }
+
   function logPlaybackEvent(eventName, detail = {}) {
     try {
       const entry = {
@@ -1028,7 +1111,9 @@
 
     updateMediaSession(item);
     renderQueue();
-    precacheUpcomingAudio(index, 2);
+    if (!document.hidden) {
+      precacheUpcomingAudio(index, 1);
+    }
 
     if (autoPlay) {
       logPlaybackEvent('loadTrack_play', { fromBg: fromBackgroundTransition, cached: cachedAudioUrls.has(audioUrl) });
@@ -1175,9 +1260,6 @@
     isPlaying = true;
     updatePlayPauseUI();
     syncMediaSessionPlaybackState('playing');
-    if (currentIndex >= 0) {
-      precacheUpcomingAudio(currentIndex, 2);
-    }
   });
 
   audio.addEventListener('playing', () => {
@@ -1189,7 +1271,6 @@
     if (lastTrackWasBgAutoTransition && lastAutoTransitionPlayingAt === 0) {
       lastAutoTransitionPlayingAt = Date.now();
     }
-    clearTrackTransitionGuard();
     isPlaying = true;
     updatePlayPauseUI();
     clearStallRecoveryState();
@@ -1286,12 +1367,33 @@
   });
 
   audio.addEventListener('canplay', () => {
+    logPlaybackEvent('canplay');
     clearStallRecoveryState();
+  });
+
+  audio.addEventListener('suspend', () => {
+    logPlaybackEvent('suspend');
+  });
+
+  audio.addEventListener('abort', () => {
+    logPlaybackEvent('abort');
+  });
+
+  audio.addEventListener('emptied', () => {
+    logPlaybackEvent('emptied');
   });
 
   // Progress Bar & Throttled MediaSession Position Sync
   audio.addEventListener('timeupdate', () => {
     if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    if (isTransitioningTrack) {
+      const clearThreshold = audio.duration < TRACK_TRANSITION_CLEAR_TIME_SEC
+        ? audio.duration * 0.5
+        : TRACK_TRANSITION_CLEAR_TIME_SEC;
+      if (audio.currentTime >= clearThreshold) {
+        clearTrackTransitionGuard();
+      }
+    }
     const percent = (audio.currentTime / audio.duration) * 100;
     progressFill.style.width = `${percent}%`;
     timeCurrent.textContent = formatTime(audio.currentTime);
@@ -2799,6 +2901,10 @@
   // -------------------------------------------------------------
   // Initialization & Polling loop for background queue processing
   // -------------------------------------------------------------
+  if (btnSendPlaybackLog) {
+    btnSendPlaybackLog.addEventListener('click', sendPlaybackDebugLog);
+  }
+
   setupBookmarklet();
   setupPdfUpload();
   setupMediaSessionHandlers();

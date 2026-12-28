@@ -3,6 +3,7 @@ import base64
 from contextlib import asynccontextmanager
 import hashlib
 import html
+import json
 import os
 import re
 import secrets
@@ -1372,7 +1373,6 @@ async def get_radar_audio(date_str: str):
     return FileResponse(
         file_path,
         media_type="audio/mpeg",
-        filename=f"radar_{date_str}.mp3",
         headers={"Accept-Ranges": "bytes"},
     )
 
@@ -1496,9 +1496,52 @@ async def get_audio_file(filename: str):
     return FileResponse(
         file_path,
         media_type="audio/mpeg",
-        filename=filename,
         headers={"Accept-Ranges": "bytes"},
     )
+
+
+MAX_PLAYBACK_LOG_BYTES = 128 * 1024
+PLAYBACK_DEBUG_LOG_PATH = DATA_DIR / "logs" / "playback_debug.log"
+
+
+@app.post("/api/debug/playback-log")
+async def save_playback_debug_log(request: Request):
+    """Persist client-side playback diagnostic logs for lock-screen / background debugging."""
+    raw_body = await request.body()
+    if len(raw_body) > MAX_PLAYBACK_LOG_BYTES:
+        raise HTTPException(status_code=413, detail="Playback log payload too large (max 128KB)")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="JSON payload must be an object")
+
+    events_raw = payload.get("events")
+    events = events_raw[-200:] if isinstance(events_raw, list) else []
+
+    record = {
+        "received_at": datetime.now(timezone.utc).isoformat(),
+        "appVersion": str(payload.get("appVersion", ""))[:32],
+        "cacheName": str(payload.get("cacheName", ""))[:64],
+        "swState": str(payload.get("swState", ""))[:64],
+        "onLine": bool(payload.get("onLine", False)) if "onLine" in payload else None,
+        "userAgent": str(payload.get("userAgent", ""))[:512],
+        "snapshot": payload.get("snapshot") if isinstance(payload.get("snapshot"), dict) else None,
+        "eventCount": len(events),
+        "events": events,
+    }
+
+    PLAYBACK_DEBUG_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with PLAYBACK_DEBUG_LOG_PATH.open("a", encoding="utf-8") as fp:
+        fp.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    return {
+        "ok": True,
+        "saved_events": len(events),
+    }
 
 
 @app.get("/feed.xml")
