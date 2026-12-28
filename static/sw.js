@@ -1,4 +1,4 @@
-const CACHE_NAME = 'readout-v20';
+const CACHE_NAME = 'readout-v21';
 const inFlightAudioCaches = new Set();
 const STATIC_ASSETS = [
   '/',
