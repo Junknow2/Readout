@@ -1606,6 +1606,12 @@ textarea {
   border: 1px solid rgba(244, 114, 182, 0.34);
 }
 
+.curator-lineup-pill.scifi {
+  background: var(--ro-purple-tint);
+  color: var(--ro-purple);
+  border: 1px solid rgba(192, 132, 252, 0.34);
+}
+
 /* Curator Card (flat inset children inside to keep <= 2 border layers) */
 .curator-card {
   background: var(--ro-card);
@@ -1630,7 +1636,8 @@ textarea {
   border-left-color: var(--ro-pink);
 }
 
-.curator-card[data-part-type="connections"] {
+.curator-card[data-part-type="connections"],
+.curator-card[data-part-type="scifi"] {
   border-left-color: var(--ro-purple);
 }
 
@@ -1672,7 +1679,8 @@ textarea {
   border: 1px solid rgba(244, 114, 182, 0.38);
 }
 
-.curator-part-badge.connections {
+.curator-part-badge.connections,
+.curator-part-badge.scifi {
   background: var(--ro-purple-tint);
   color: var(--ro-purple);
   border: 1px solid rgba(192, 132, 252, 0.38);

@@ -1710,6 +1710,252 @@ def test_priority_feeds_composition_and_relative_urljoin():
     print("  PASS")
 
 
+def test_scifi_backlog_and_wildcard3_slot():
+    print("[Test] Sci-Fi Interfaces backlog priority, skip rules, wildcard_3 slot replacement, append_set non-consumption...")
+    import asyncio
+    import tempfile
+    import scifi_backlog
+
+    # Must NOT be in PRIORITY_FEEDS
+    assert all("scifiinterfaces.com" not in (f.get("domain") or "") for f in curator_sources.PRIORITY_FEEDS), (
+        "scifiinterfaces.com must NOT be added to PRIORITY_FEEDS"
+    )
+
+    long_html = "<p>" + ("This sci-fi interface uses volumetric projection and diegetic feedback. " * 25) + "</p>"
+    short_html = "<p>Maintenance tweaking complete. Back soon.</p>"
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        state_path = tmp / "scifi_state.json"
+
+        # Seed index: 2012 (short), 2013 (protected), 2014 (valid oldest), 2020 (seen), 2026-11 (latest at sync)
+        initial_state = {
+            "source": "scifiinterfaces.com",
+            "archive_order": "oldest",
+            "initial_sync_at": "2026-12-29T00:00:00+09:00",
+            "initial_max_date_gmt": "2026-11-03T13:24:38",
+            "last_checked_at": "2026-12-29T00:00:00+09:00",
+            "posts_index": [
+                {"id": 101, "date": "2012-07-18", "date_gmt": "2012-07-18T21:00:00", "url": "https://scifiinterfaces.com/2012/short/", "title": "Short Notice", "author": "Christopher Noessel"},
+                {"id": 102, "date": "2013-01-10", "date_gmt": "2013-01-10T10:00:00", "url": "https://scifiinterfaces.com/2013/protected/", "title": "Protected Post", "author": "Christopher Noessel"},
+                {"id": 103, "date": "2014-03-05", "date_gmt": "2014-03-05T10:00:00", "url": "https://scifiinterfaces.com/2014/valid-1/", "title": "Metropolis UI", "author": "Christopher Noessel"},
+                {"id": 104, "date": "2020-05-01", "date_gmt": "2020-05-01T10:00:00", "url": "https://scifiinterfaces.com/2020/seen/", "title": "Already Seen", "author": "Christopher Noessel"},
+                {"id": 105, "date": "2026-11-03", "date_gmt": "2026-11-03T13:24:38", "url": "https://scifiinterfaces.com/2026/latest/", "title": "Baseline Latest", "author": "Christopher Noessel"},
+            ],
+            "new_post_ids": [],
+            "delivered_ids": [],
+            "skipped_ids": {},
+        }
+        scifi_backlog.save_state(initial_state, state_path)
+
+        detail_map = {
+            101: ("ok", {"id": 101, "date": "2012-07-18T21:00:00", "link": "https://scifiinterfaces.com/2012/short/", "title": {"rendered": "Short Notice"}, "content": {"rendered": short_html, "protected": False}}, "ok"),
+            102: ("skip", None, "protected_content"),
+            103: ("ok", {"id": 103, "date": "2014-03-05T10:00:00", "link": "https://scifiinterfaces.com/2014/valid-1/", "title": {"rendered": "Metropolis UI &amp; Controls"}, "content": {"rendered": long_html, "protected": False}}, "ok"),
+            105: ("ok", {"id": 105, "date": "2026-11-03T13:24:38", "link": "https://scifiinterfaces.com/2026/latest/", "title": {"rendered": "Baseline Latest"}, "content": {"rendered": long_html, "protected": False}}, "ok"),
+            200: ("ok", {"id": 200, "date": "2026-12-30T09:00:00", "link": "https://scifiinterfaces.com/2026/brand-new/", "title": {"rendered": "Brand New Review"}, "content": {"rendered": long_html, "protected": False}}, "ok"),
+        }
+
+        def fake_detail(pid):
+            return detail_map[pid]
+
+        # 1) Oldest-first archive skips short (101) and protected (102), returns 103
+        with patch.object(scifi_backlog, "fetch_post_detail", side_effect=fake_detail):
+            cand = scifi_backlog.pick_next_candidate(
+                seen_urls={"https://scifiinterfaces.com/2020/seen/"},
+                state_path=state_path,
+                check_new_posts=False,
+                retry_sleep_sec=0,
+            )
+        assert cand is not None
+        assert cand["scifi_post_id"] == 103
+        assert cand["scifi_origin"] == "archive"
+        assert cand["title"] == "Metropolis UI & Controls"
+        st_after = scifi_backlog.load_state(state_path)
+        assert "101" in st_after["skipped_ids"] and "102" in st_after["skipped_ids"]
+        assert 103 not in st_after["delivered_ids"], "pick_next_candidate must not mark delivered yet"
+
+        # 2) New post added after initial_max_date_gmt takes priority over archive!
+        st_after["posts_index"].append({
+            "id": 200,
+            "date": "2026-12-30",
+            "date_gmt": "2026-12-30T09:00:00",
+            "url": "https://scifiinterfaces.com/2026/brand-new/",
+            "title": "Brand New Review",
+            "author": "Christopher Noessel",
+        })
+        st_after["new_post_ids"].append(200)
+        scifi_backlog.save_state(st_after, state_path)
+
+        with patch.object(scifi_backlog, "fetch_post_detail", side_effect=fake_detail):
+            new_cand = scifi_backlog.pick_next_candidate(
+                seen_urls={"https://scifiinterfaces.com/2020/seen/"},
+                state_path=state_path,
+                check_new_posts=False,
+                retry_sleep_sec=0,
+            )
+        assert new_cand is not None
+        assert new_cand["scifi_post_id"] == 200
+        assert new_cand["scifi_origin"] == "new"
+
+        # Mark 200, 103, 105 delivered -> exhausted -> returns None
+        scifi_backlog.mark_delivered(200, state_path=state_path)
+        scifi_backlog.mark_delivered(103, state_path=state_path)
+        scifi_backlog.mark_delivered(105, state_path=state_path)
+        exhausted = scifi_backlog.pick_next_candidate(
+            seen_urls={"https://scifiinterfaces.com/2020/seen/"},
+            state_path=state_path,
+            check_new_posts=False,
+            retry_sleep_sec=0,
+        )
+        assert exhausted is None, f"Expected None when exhausted, got {exhausted}"
+
+    # 3) Integration test: curator_engine replaces wildcard_3, keeps 9 parts,
+    #    excludes displaced wildcard_3 from history seen_urls, respects append_set=True and exhaustion
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        cur_dir = tmp / "curator"
+        aud_dir = cur_dir / "audio"
+        hist_file = cur_dir / "history.json"
+        cur_dir.mkdir(parents=True, exist_ok=True)
+        aud_dir.mkdir(parents=True, exist_ok=True)
+
+        def make_eval_pool(track, prefix, count=3):
+            return [
+                {
+                    "title": f"{track} article {i}",
+                    "url": f"https://{prefix}{i}.example.com/post-{i}",
+                    "source_name": f"{track} Source {i}",
+                    "author": "Author",
+                    "published_at": "2026-12-28",
+                    "domain": f"{prefix}{i}.example.com",
+                    "track_hint": track,
+                    "access_type": "free_full_text",
+                    "lang": "en",
+                    "content": "Long verified body text " * 60,
+                    "content_length": 1500,
+                    "scores": {k: 4.0 for k in curator_engine.SEVEN_AXIS_WEIGHTS},
+                    "weighted_score": round(4.5 - i * 0.2, 2),
+                    "interest_fit": 4.0,
+                    "novelty": 4.0,
+                    "eval_track": track,
+                    "eval_reason": "good",
+                }
+                for i in range(1, count + 1)
+            ]
+
+        core_p = make_eval_pool("core", "c", 3)
+        disc_p = make_eval_pool("discovery", "d", 3)
+        wc_p = make_eval_pool("wildcard", "w", 3)
+        displaced_wc3_url = "https://w3.example.com/post-3"
+
+        scifi_fake_cand = {
+            "title": "Metropolis: Overview",
+            "url": "https://scifiinterfaces.com/2012/07/18/metropolis-overview/",
+            "source_name": "Sci-Fi Interfaces",
+            "author": "Christopher Noessel",
+            "published_at": "2012-07-18",
+            "category": "scifi_interfaces",
+            "track_hint": "scifi",
+            "lang": "en",
+            "domain": "scifiinterfaces.com",
+            "content": "Sci-Fi body " * 100,
+            "content_length": 1200,
+            "access_type": "free_full_text",
+            "scifi_post_id": 250,
+            "scifi_origin": "archive",
+        }
+
+        def fake_eval(cands, track, pref=""):
+            if track == "core":
+                return list(core_p)
+            if track == "discovery":
+                return list(disc_p)
+            return list(wc_p)
+
+        def fake_script(part_type, cand):
+            return {
+                "title_ja": f"[{part_type}] {cand['title']}",
+                "why_selected": "test",
+                "script_text": f"Script for {cand['title']}",
+                "estimated_minutes": 4,
+            }
+
+        mock_crawl = {
+            "verified": core_p + disc_p + wc_p,
+            "rejected": [],
+            "new_sources_discovered": [],
+            "stats": {"raw_collected": 9, "deduped_checked": 9, "verified_count": 9, "rejected_count": 0, "shortfall_warning": None},
+        }
+
+        with (
+            patch.object(curator_engine, "CURATOR_DIR", cur_dir),
+            patch.object(curator_engine, "CURATOR_AUDIO_DIR", aud_dir),
+            patch.object(curator_engine, "HISTORY_FILE", hist_file),
+            patch.object(curator_engine, "cleanup_old_unadopted_audio", return_value=[]),
+            patch.object(curator_engine.queue_manager, "cleanup_listened_audio", return_value=[]),
+            patch.object(curator_sources, "collect_and_verify_candidates", return_value=mock_crawl),
+            patch.object(curator_engine, "_evaluate_track", side_effect=fake_eval),
+            patch.object(curator_engine, "_generate_part_script", side_effect=fake_script),
+        ):
+            # Case A: Normal daily run with Sci-Fi candidate -> replaces wildcard_3
+            with (
+                patch.object(scifi_backlog, "pick_next_candidate", return_value=scifi_fake_cand) as mock_pick,
+                patch.object(scifi_backlog, "mark_delivered") as mock_mark,
+            ):
+                doc = asyncio.run(
+                    curator_engine.run_daily_curation(date_str="2099-01-01", synthesize_audio=False, append_set=False)
+                )
+            assert mock_pick.call_count == 1
+            mock_mark.assert_called_once_with(250)
+            assert doc["parts_total"] == 9
+            assert [p["part_type"] for p in doc["parts"]].count("wildcard") == 2
+            assert [p["part_type"] for p in doc["parts"]].count("scifi") == 1
+            scifi_part = [p for p in doc["parts"] if p["part_type"] == "scifi"][0]
+            assert scifi_part["part_id"] == "part3_scifi"
+            assert scifi_part["part_label"] == "Sci-Fi Interfaces (アーカイブ)"
+            hist = curator_engine.load_history()
+            assert displaced_wc3_url not in hist["seen_urls"], "Displaced wildcard_3 URL must NOT be recorded in seen_urls!"
+            assert curator_sources.normalize_url(scifi_fake_cand["url"]) in hist["seen_urls"]
+            rlog = curator_engine._read_json(cur_dir / "research_log_2099-01-01.json")
+            wc3_log = [c for c in rlog["candidates"] if c["url"] == displaced_wc3_url][0]
+            assert wc3_log["status"] == "not_selected", f"Displaced wildcard_3 should be not_selected, got {wc3_log['status']}"
+            scifi_log = [c for c in rlog["candidates"] if c["url"] == scifi_fake_cand["url"]][0]
+            assert scifi_log["status"] == "selected:scifi_archive"
+
+            # Case B: append_set=True -> must NOT call pick_next_candidate, keeps 3 Wild Card slots
+            with (
+                patch.object(scifi_backlog, "pick_next_candidate", return_value=scifi_fake_cand) as mock_pick2,
+                patch.object(scifi_backlog, "mark_delivered") as mock_mark2,
+            ):
+                doc2 = asyncio.run(
+                    curator_engine.run_daily_curation(date_str="2099-01-01", synthesize_audio=False, append_set=True)
+                )
+            assert mock_pick2.call_count == 0, "append_set=True must NOT consume Sci-Fi backlog"
+            assert mock_mark2.call_count == 0
+            assert doc2["date"] == "2099-01-01_set2"
+
+            # Case C: Exhausted (pick returns None) -> reverts to normal 3 Wild Card slots
+            hist_reset = curator_engine.load_history()
+            hist_reset["seen_urls"] = []
+            hist_reset["seen_titles"] = []
+            curator_engine.save_history(hist_reset)
+            with (
+                patch.object(scifi_backlog, "pick_next_candidate", return_value=None) as mock_pick3,
+                patch.object(scifi_backlog, "mark_delivered") as mock_mark3,
+            ):
+                doc3 = asyncio.run(
+                    curator_engine.run_daily_curation(date_str="2099-01-02", synthesize_audio=False, append_set=False)
+                )
+            assert mock_pick3.call_count == 1
+            assert mock_mark3.call_count == 0
+            assert doc3["parts_total"] == 9
+            assert [p["part_type"] for p in doc3["parts"]].count("wildcard") == 3
+            assert [p["part_type"] for p in doc3["parts"]].count("scifi") == 0
+
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_seven_axis_weighted_score()
     test_slot_based_selection()
@@ -1727,4 +1973,5 @@ if __name__ == "__main__":
     test_round_robin_source_interleaving()
     test_script_body_max_chars_80000()
     test_priority_feeds_composition_and_relative_urljoin()
+    test_scifi_backlog_and_wildcard3_slot()
     print("\n=== ALL CURATOR VERIFICATION TESTS PASSED ===")

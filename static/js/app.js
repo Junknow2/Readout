@@ -2422,6 +2422,9 @@
 
   function getCuratorBadgeLabel(part) {
     const pType = part.part_type || 'core';
+    if (pType === 'scifi') {
+      return part.part_label || 'Sci-Fi Interfaces';
+    }
     const baseLabels = {
       core: 'Core',
       discovery: 'Discovery',
@@ -2455,6 +2458,7 @@
     const coreCount = parts.filter((p) => p.part_type === 'core').length;
     const discCount = parts.filter((p) => p.part_type === 'discovery').length;
     const wcCount = parts.filter((p) => p.part_type === 'wildcard').length;
+    const scifiCount = parts.filter((p) => p.part_type === 'scifi').length;
     const summaryBar = document.createElement('div');
     summaryBar.className = 'curator-lineup-summary';
     summaryBar.innerHTML = `
@@ -2463,6 +2467,7 @@
         ${coreCount > 0 ? `<span class="curator-lineup-pill core">Core ×${coreCount}</span>` : ''}
         ${discCount > 0 ? `<span class="curator-lineup-pill discovery">Discovery ×${discCount}</span>` : ''}
         ${wcCount > 0 ? `<span class="curator-lineup-pill wildcard">Wild Card ×${wcCount}</span>` : ''}
+        ${scifiCount > 0 ? `<span class="curator-lineup-pill scifi">Sci-Fi ×${scifiCount}</span>` : ''}
       </div>
     `;
     curatorDailyList.appendChild(summaryBar);
@@ -2768,6 +2773,8 @@
         badgeCls = 'selected';
         const slotRaw = st.split(':')[1] || '';
         const formattedSlot = slotRaw
+          .replace(/^scifi_new$/, 'Sci-Fi Interfaces (新着)')
+          .replace(/^scifi_archive$/, 'Sci-Fi Interfaces (アーカイブ)')
           .replace(/^wildcard/, 'wild card')
           .replace(/_(\d+)$/, ' #$1')
           .toUpperCase();

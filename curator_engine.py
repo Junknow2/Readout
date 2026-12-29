@@ -31,6 +31,7 @@ from mutagen.mp3 import MP3
 import curator_sources
 import poc_pipeline
 import queue_manager
+import scifi_backlog
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1250,16 +1251,31 @@ async def run_daily_curation(
             excluded_urls=seen_urls,
             excluded_titles=same_day_titles,
         )
+
+        # Dedicated daily slot: replace wildcard_3 with Sci-Fi Interfaces (1/day, skipped on append_set=True).
+        # Automatically keeps normal wildcard_3 when exhausted or transiently unavailable.
+        scifi_cand: Optional[Dict[str, Any]] = None
+        if not append_set:
+            try:
+                scifi_cand = await asyncio.to_thread(scifi_backlog.pick_next_candidate, seen_urls)
+            except Exception as e:
+                print(f"  [Curator/SciFi] Backlog lookup failed ({e}); keeping Wild Card #3.")
+                scifi_cand = None
+
+        selected_for_log = dict(selected)
+        if scifi_cand:
+            # Do NOT mark the displaced wildcard_3 candidate as selected in research_log or seen_urls!
+            selected_for_log.pop("wildcard_3", None)
         selected_urls = {
             curator_sources.normalize_url(c["url"]): slot
-            for slot, c in selected.items()
+            for slot, c in selected_for_log.items()
             if c and c.get("url")
         }
 
         # Phase 4: Generate independent 9-part source-faithful scripts
         _update_status(
             phase="scripting",
-            message="9パート（Core×3 / Discovery×3 / Wild Card×3・元記事忠実リライト）の音声原稿を生成中...",
+            message="9パート（元記事忠実リライト）の音声原稿を生成中...",
             progress=55,
         )
 
@@ -1276,6 +1292,45 @@ async def run_daily_curation(
             ("part3_wildcard_3", "wildcard_3", "wildcard", "Wild Card #3: Wild Card"),
         ]
         for part_id, slot_key, part_type, part_label in slot_meta:
+            if slot_key == "wildcard_3" and scifi_cand:
+                origin_label = "新着" if scifi_cand.get("scifi_origin") == "new" else "アーカイブ"
+                gen = await asyncio.to_thread(_generate_part_script, "scifi", scifi_cand)
+                parts.append(
+                    {
+                        "part_id": "part3_scifi",
+                        "part_type": "scifi",
+                        "part_label": f"Sci-Fi Interfaces ({origin_label})",
+                        "title": gen["title_ja"],
+                        "why_selected": gen["why_selected"],
+                        "source": {
+                            "original_title": scifi_cand.get("title", ""),
+                            "source_name": scifi_cand.get("source_name", "Sci-Fi Interfaces"),
+                            "author": scifi_cand.get("author") or "記載なし",
+                            "published_at": scifi_cand.get("published_at") or "記載なし",
+                            "url": scifi_cand.get("url", ""),
+                            "access_type": scifi_cand.get("access_type", "free_full_text"),
+                            "lang": scifi_cand.get("lang", "en"),
+                        },
+                        "scores": {},
+                        "weighted_score": None,
+                        "interest_fit": None,
+                        "novelty": None,
+                        "scifi_origin": scifi_cand.get("scifi_origin"),
+                        "scifi_post_id": scifi_cand.get("scifi_post_id"),
+                        "estimated_minutes": gen["estimated_minutes"],
+                        "script_chars": len(gen["script_text"]),
+                        "script_text": gen["script_text"],
+                        "audio_filename": f"{target_date}_part3_scifi.mp3",
+                        "audio_status": "pending" if synthesize_audio else "script_only",
+                        "audio_duration_sec": 0.0,
+                        "tts_engine": None,
+                        "enqueued": False,
+                        "queue_item_id": None,
+                        "feedback": None,
+                    }
+                )
+                continue
+
             cand = selected.get(slot_key)
             if not cand:
                 continue
@@ -1347,6 +1402,24 @@ async def run_daily_curation(
                 }
             )
         # Sort evaluated candidates by score descending
+        if scifi_cand:
+            origin_label = "新着" if scifi_cand.get("scifi_origin") == "new" else "アーカイブ"
+            log_candidates.append(
+                {
+                    "title": scifi_cand.get("title", ""),
+                    "url": scifi_cand.get("url", ""),
+                    "source_name": scifi_cand.get("source_name", "Sci-Fi Interfaces"),
+                    "author": scifi_cand.get("author", ""),
+                    "published_at": scifi_cand.get("published_at", ""),
+                    "access_type": scifi_cand.get("access_type", "free_full_text"),
+                    "content_length": scifi_cand.get("content_length", 0),
+                    "eval_track": "scifi",
+                    "weighted_score": None,
+                    "scores": {},
+                    "status": f"selected:scifi_{scifi_cand.get('scifi_origin', 'archive')}",
+                    "reason": f"Sci-Fi Interfaces 専用枠（{origin_label}）として採用",
+                }
+            )
         log_candidates.sort(key=lambda x: (not x["status"].startswith("selected:"), -(x.get("weighted_score") or 0.0)))
 
         for r in rejected:
@@ -1415,6 +1488,8 @@ async def run_daily_curation(
                     history["seen_titles"].append(nt)
         record_skipped_urls(history, rejected, all_eval_by_url, today_str=base_day)
         save_history(history)
+        if scifi_cand and scifi_cand.get("scifi_post_id") is not None:
+            scifi_backlog.mark_delivered(int(scifi_cand["scifi_post_id"]))
 
         # Phase 5: Incremental TTS synthesis (AivisSpeech primary -> VOICEPEAK -> Edge-TTS) — publish each part immediately upon completion!
         if synthesize_audio:
