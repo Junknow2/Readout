@@ -1956,6 +1956,103 @@ def test_scifi_backlog_and_wildcard3_slot():
     print("  PASS")
 
 
+def test_scifi_individual_ui_filter():
+    print("[Test] Sci-Fi Interfaces individual UI analysis filter (Overview/Report Card/Site meta/WP categories)...")
+    import tempfile
+    import scifi_backlog
+
+    # Should be EXCLUDED
+    should_skip = [
+        ({"title": "Metropolis: Overview", "url": "https://scifiinterfaces.com/2012/07/18/metropolis-overview/"}, None, "title:overview"),
+        ({"title": "Overview: Las Luchadoras vs el Robot Asesino", "url": "https://scifiinterfaces.com/2019/01/11/x/"}, None, "title:overview"),
+        ({"title": "Blade Runner (1982) — Overview", "url": "https://scifiinterfaces.com/2019/12/02/x/"}, None, "title:overview"),
+        ({"title": "Battlestar Galactica Overview", "url": "https://scifiinterfaces.com/2016/08/16/x/"}, None, "title:overview"),
+        ({"title": "Soylent Green (1973)", "url": "https://scifiinterfaces.com/2022/08/09/soylent-green-1973/"}, None, "category:overview"),
+        ({"title": "Black Mirror: White Christmas (2012)", "url": "https://scifiinterfaces.com/2017/10/23/black-mirror-white-christmas-2012/"}, None, "category:overview"),
+        ({"title": "Unusual Future Film Title", "url": "https://scifiinterfaces.com/2027/01/01/film/"}, [35675647], "category:overview"),
+        ({"title": "Report Card: Metropolis", "url": "https://scifiinterfaces.com/2012/08/13/report-card-metropolis/"}, None, "title:report_card"),
+        ({"title": "Report Cards: What changed and why", "url": "https://scifiinterfaces.com/2026/11/03/x/"}, None, "title:report_card"),
+        ({"title": "Fritzes 2026: Best Interfaces", "url": "https://scifiinterfaces.com/2026/05/15/x/"}, None, "title:fritzes_award"),
+        ({"title": "2022 Audience Choice Ballot", "url": "https://scifiinterfaces.com/2022/03/27/x/"}, None, "title:fritzes_award"),
+        ({"title": "Sci-fi Interface Readership Poll", "url": "https://scifiinterfaces.com/2017/07/10/x/"}, None, "title:poll_reader"),
+        ({"title": "Reader wish: More diverse UI work", "url": "https://scifiinterfaces.com/2018/03/06/x/"}, None, "title:poll_reader"),
+        ({"title": "An interview with Shaun Yue", "url": "https://scifiinterfaces.com/2013/02/14/x/"}, None, "title:interview_bio"),
+        ({"title": "SciFi Interfaces Q&A with Territory Studio", "url": "https://scifiinterfaces.com/2020/06/23/x/"}, None, "title:interview_bio"),
+        ({"title": "Introducing Clayton Beese", "url": "https://scifiinterfaces.com/2013/12/03/x/"}, None, "title:interview_bio"),
+        ({"title": "Fifth Element tees", "url": "https://scifiinterfaces.com/2014/03/20/x/"}, None, "title:event_promo"),
+        ({"title": "Scifiinterfaces and Netflix present: Galaxy Quest", "url": "https://scifiinterfaces.com/2014/11/17/x/"}, None, "title:event_promo"),
+        ({"title": "Make It So on 99% Invisible podcast", "url": "https://scifiinterfaces.com/2013/11/21/x/"}, None, "title:event_promo"),
+        ({"title": "Maintenance tweaking", "url": "https://scifiinterfaces.com/2026/10/27/maintenance-tweaking/"}, None, "title:site_meta"),
+        ({"title": "Happy Halloween from Chris Noessel at scifiinterfaces.com", "url": "https://scifiinterfaces.com/2013/10/31/x/"}, None, "title:site_meta"),
+        ({"title": "About the critical stance of this blog", "url": "https://scifiinterfaces.com/2019/12/13/x/"}, None, "title:site_meta"),
+        ({"title": "Glossary: Dunsels, Nurnies, Greebles, Gundans, and Fuidgets", "url": "https://scifiinterfaces.com/2014/06/04/x/"}, None, "title:site_meta"),
+        ({"title": "2nd Edition", "url": "https://scifiinterfaces.com/2014/01/29/2nd-edition/"}, None, "url:book_news"),
+        ({"title": "Future Announcement", "url": "https://scifiinterfaces.com/2027/01/02/note/"}, [497], "category:site_news"),
+        ({"title": "Future Book Promo", "url": "https://scifiinterfaces.com/2027/01/03/book/"}, [92238], "category:book_news"),
+    ]
+    for meta, cats, expected_reason in should_skip:
+        got = scifi_backlog.classify_post_skip_reason(meta, categories=cats)
+        assert got == expected_reason, f"Expected {expected_reason} for {meta['title']!r}, got {got!r}"
+
+    # Should be KEPT (individual UI analyses & verified non-false-positives)
+    should_keep = [
+        ({"title": "Lower City oppression", "url": "https://scifiinterfaces.com/2012/07/19/tools-of-oppression/"}, [27725385]),
+        ({"title": "Joh’s Videophone", "url": "https://scifiinterfaces.com/2012/07/21/johs-videophone/"}, [27725385]),
+        ({"title": "FTL – A Quick Overview", "url": "https://scifiinterfaces.com/2016/08/30/ftl-a-quick-overview/"}, [526400924]),
+        ({"title": "The Cloak of Levitation, Part 1: An overview", "url": "https://scifiinterfaces.com/2017/06/27/the-cloak-of-levitation-part-1/"}, [273909972]),
+        ({"title": "Security Alert", "url": "https://scifiinterfaces.com/2015/07/27/security-alert/"}, [6171185]),
+        ({"title": "Welcome aboard, ensign", "url": "https://scifiinterfaces.com/2014/05/15/welcome-aboard-ensign/"}, [5170576]),
+        ({"title": "Avengers, assembly!", "url": "https://scifiinterfaces.com/2015/11/24/avengers-assembly/"}, [105341, 108640668]),
+        ({"title": "The Design of Evil", "url": "https://scifiinterfaces.com/2019/11/22/the-design-of-evil/"}, [171]),  # ~ Meta MUST NOT be blindly excluded
+        ({"title": "Deckard’s ESPER Photo Inspector", "url": "https://scifiinterfaces.com/2020/04/29/deckards-photo-inspector/"}, [10800434]),
+        ({"title": "Four a day", "url": "https://scifiinterfaces.com/2013/03/27/four-a-day/"}, [6171189]),
+    ]
+    for meta, cats in should_keep:
+        got = scifi_backlog.classify_post_skip_reason(meta, categories=cats)
+        assert got is None, f"False positive! Expected KEEP for {meta['title']!r}, got {got!r}"
+
+    # End-to-end: apply_filter_to_state skips Overview/Report Card and picks next UI analysis;
+    # category-only skip during fetch_post_detail records skipped_ids and falls back to next post!
+    long_html = "<p>" + ("Volumetric holographic display control panel analysis. " * 25) + "</p>"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        state_path = Path(tmpdir) / "state.json"
+        scifi_backlog.save_state({
+            "source": "scifiinterfaces.com",
+            "archive_order": "oldest",
+            "initial_sync_at": "2026-12-29T00:00:00+09:00",
+            "initial_max_date_gmt": "2026-11-03T13:24:38",
+            "posts_index": [
+                {"id": 1, "date": "2012-07-18", "date_gmt": "2012-07-18T10:00:00", "url": "https://scifiinterfaces.com/2012/07/18/a-overview/", "title": "Film A: Overview", "author": "Christopher Noessel"},
+                {"id": 2, "date": "2012-07-19", "date_gmt": "2012-07-19T10:00:00", "url": "https://scifiinterfaces.com/2012/07/19/unusual-overview/", "title": "Film A (2012)", "author": "Christopher Noessel"},
+                {"id": 3, "date": "2012-07-20", "date_gmt": "2012-07-20T10:00:00", "url": "https://scifiinterfaces.com/2012/07/20/dial-ui/", "title": "Control Dial", "author": "Christopher Noessel"},
+                {"id": 4, "date": "2012-07-21", "date_gmt": "2012-07-21T10:00:00", "url": "https://scifiinterfaces.com/2012/07/21/report-card-a/", "title": "Report Card: Film A", "author": "Christopher Noessel"},
+            ],
+            "new_post_ids": [],
+            "delivered_ids": [],
+            "skipped_ids": {},
+        }, state_path)
+
+        rep_dry = scifi_backlog.apply_filter_to_state(state_path=state_path, dry_run=True)
+        assert rep_dry["filter_matched_total"] == 2
+        assert rep_dry["remaining_count"] == 2
+        assert len(scifi_backlog.load_state(state_path)["skipped_ids"]) == 0, "dry_run must not mutate state"
+
+        mock_posts = {
+            2: MagicMock(status_code=200, json=lambda: {"id": 2, "status": "publish", "title": {"rendered": "Film A (2012)"}, "link": "https://scifiinterfaces.com/2012/07/19/unusual-overview/", "categories": [35675647], "content": {"rendered": long_html, "protected": False}}),
+            3: MagicMock(status_code=200, json=lambda: {"id": 3, "status": "publish", "title": {"rendered": "Control Dial"}, "link": "https://scifiinterfaces.com/2012/07/20/dial-ui/", "date": "2012-07-20T10:00:00", "categories": [12345], "content": {"rendered": long_html, "protected": False}}),
+        }
+        with patch("scifi_backlog.requests.get", side_effect=lambda url, **kw: mock_posts[int(url.rstrip('/').split('/')[-1])]):
+            cand = scifi_backlog.pick_next_candidate(state_path=state_path, check_new_posts=False, retry_sleep_sec=0)
+        assert cand is not None and cand["scifi_post_id"] == 3
+        st_after = scifi_backlog.load_state(state_path)
+        assert st_after["skipped_ids"]["1"]["reason"] == "title:overview"
+        assert st_after["skipped_ids"]["2"]["reason"] == "category:overview"
+        assert st_after["skipped_ids"]["4"]["reason"] == "title:report_card"
+        assert "3" not in st_after["skipped_ids"]
+
+    print("  PASS")
+
+
 if __name__ == "__main__":
     test_seven_axis_weighted_score()
     test_slot_based_selection()
@@ -1974,4 +2071,5 @@ if __name__ == "__main__":
     test_script_body_max_chars_80000()
     test_priority_feeds_composition_and_relative_urljoin()
     test_scifi_backlog_and_wildcard3_slot()
+    test_scifi_individual_ui_filter()
     print("\n=== ALL CURATOR VERIFICATION TESTS PASSED ===")

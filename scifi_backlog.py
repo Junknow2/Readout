@@ -21,6 +21,7 @@ import argparse
 import html
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -75,6 +76,184 @@ REQUEST_HEADERS = {
     "Accept": "application/json",
 }
 
+# --- Individual UI Analysis Filter (Title / URL / Verified WordPress Categories) ---
+# Verified via WP REST API: `~ Meta` (171) is intentionally NOT excluded because it
+# mixes real design essays (e.g. "The Design of Evil", "Design fiction in sci-fi")
+# with occasional housekeeping posts (handled by title rules below).
+EXCLUDED_CATEGORY_IDS: Dict[int, str] = {
+    35675647: "category:overview",       # ~ Overview (20)
+    134641: "category:report_card",      # ~ Report Cards (28)
+    497: "category:site_news",           # ~ Site news (17)
+    581062341: "category:poll_reader",   # ~ Readership poll (14)
+    310520171: "category:fritzes",       # ~The Fritzes (14)
+    581062677: "category:fritzes",       # ~ Fritzes 2021 (4)
+    581062735: "category:fritzes",       # ~ Fritzes 2022 (3)
+    581062773: "category:fritzes",       # ~ Fritzes 2023 (2)
+    581062849: "category:fritzes",       # ~ Fritzes 2024 (1)
+    581062904: "category:fritzes",       # ~ Fritzes 2025 (2)
+    581062875: "category:fritzes",       # ~ Fritzes 2026 (2)
+    11788: "category:interview",         # ~ Interview (8)
+    1358721: "category:author_bio",      # ~ Author bio (6)
+    259231: "category:movie_night",      # ~ Movie Night (6)
+    92238: "category:book_news",         # ~ Book news (1)
+    151: "category:web_followup",        # ~ Web (5)
+}
+
+# Patterns that must NOT be misclassified as film Overviews (real UI analysis series parts)
+_OVERVIEW_KEEP_RE = re.compile(
+    r"(?:\bpart\s+\d+\s*:\s*an\s+overview\b|\ba\s+quick\s+overview\b)",
+    re.IGNORECASE,
+)
+
+# Film / show Overview posts (synopsis / intro, not individual UI analyses)
+_OVERVIEW_SKIP_RE = re.compile(
+    r"(?:^\s*overview\s*[:\-—–]|[:\-—–]\s*overview\s*$|\boverview\s*$)",
+    re.IGNORECASE,
+)
+
+# Report Card summaries and meta updates
+_REPORT_CARD_SKIP_RE = re.compile(r"\breport\s+cards?\b", re.IGNORECASE)
+
+# Annual Fritzes awards / voting ballots
+_FRITZES_SKIP_RE = re.compile(
+    r"(?:\bfritz(?:es)?\b|\baudience\s+choice\s+(?:ballot|voting)\b)",
+    re.IGNORECASE,
+)
+
+# Readership polls, surveys of the blog audience, reader wishes/comments/complaints
+_POLL_READER_SKIP_RE = re.compile(
+    r"(?:\breadership\s+poll\b"
+    r"|\bthe\s+readership\s*:"
+    r"|\breader\s+(?:poll|wish|comment|free-form\s+comment|complaint)\s*:)",
+    re.IGNORECASE,
+)
+
+# Interviews, Q&As, contributor introductions
+_INTERVIEW_BIO_SKIP_RE = re.compile(
+    r"(?:\ban\s+interview\s+with\b"
+    r"|\binterview\s+with\b"
+    r"|\bentrevista\b"
+    r"|\bq&a\s+with\b"
+    r"|^\s*introducing\s+(?!the\b))",
+    re.IGNORECASE,
+)
+
+# Events, screenings, watch parties, podcasts, merch, book editions, quizzes
+_EVENT_PROMO_SKIP_RE = re.compile(
+    r"(?:\bpresents?\s*:"
+    r"|\bpresents\s+the\b"
+    r"|\bgo\s+to\s+the\s+movies\b"
+    r"|\bhome\s+viewing\b"
+    r"|^\s*galaxy,\s+quested\s*$"
+    r"|\bpodcast\b"
+    r"|\bfifth\s+element\s+tees\b"
+    r"|\bmake\s+it\s+sew\b"
+    r"|\b2nd\s+edition\b"
+    r"|\bthe\s+museum\s+of\s+one\s+film\b"
+    r"|\bname\s+that\s+intro\s+planetscape\b"
+    r"|\bwatch\s+a\s+supercut\b)",
+    re.IGNORECASE,
+)
+
+# Site housekeeping, maintenance, meta commentary, holidays, call-outs, animated-gif tests
+_SITE_META_SKIP_RE = re.compile(
+    r"(?:^\s*maintenance\s+tweaking\b"
+    r"|^\s*correcting\s+attribution\b"
+    r"|^\s*call\s+for\s+examples\b"
+    r"|^\s*a\s+call\s+out\s+for\b"
+    r"|^\s*a\s+shout\s+out\s+for\b"
+    r"|^\s*boosting\s+underrepresented\s+voices\b"
+    r"|^\s*about\s+the\s+critical\s+stance\b"
+    r"|^\s*using\s+imovie\s*$"
+    r"|^\s*using\s+the\s+site\s*$"
+    r"|^\s*the\s+content\s*$"
+    r"|^\s*intermission\s*$"
+    r"|^\s*scripts!\s*$"
+    r"|^\s*glossary\s*:"
+    r"|^\s*nerdsourcing\s*$"
+    r"|\bwill\s+be\s+nerdsourced\b"
+    r"|^\s*chat\s+follow-up\s*:"
+    r"|^\s*followup\s*:"
+    r"|^\s*sci-fi\s+animated\s+gif\s*:"
+    r"|^\s*happy\s+(?:halloween|independence\s+day|fifth\s+element\s+day)\b"
+    r"|\bwishes\s+a\s+merry\s+christmas\b"
+    r"|^\s*let[’']s\s+get\s+this\s+party\s+started\s*$"
+    r"|^\s*boycott\s+ender[’']s\s+game\s*$"
+    r"|^\s*welcome[….]+to\s+jurassic\s+park\s*$"
+    r"|^\s*untold\s+ai\s*:\s*poster\s*$"
+    r"|^\s*untold\s+ai\s+video\s*$"
+    r"|^\s*8\s+reasons\s+you\b"
+    r"|^\s*21\s+hyperdiegetic\s+questions\b)",
+    re.IGNORECASE,
+)
+
+# Exact URL slug fallbacks for posts whose titles alone are ambiguous
+_EXCLUDED_URL_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"/2012/08/29/test/?$", re.IGNORECASE), "url:gif_test"),
+    (re.compile(r"/2015/11/17/mea-culpa/?$", re.IGNORECASE), "url:correction"),
+    (re.compile(r"/2014/01/29/2nd-edition/?$", re.IGNORECASE), "url:book_news"),
+    (re.compile(r"/2017/01/04/intermission/?$", re.IGNORECASE), "url:site_meta"),
+    (re.compile(r"/2013/11/25/scripts/?$", re.IGNORECASE), "url:site_meta"),
+    (re.compile(r"/2017/10/09/using-imovie/?$", re.IGNORECASE), "url:site_meta"),
+    (re.compile(r"/2018/02/21/using-the-site/?$", re.IGNORECASE), "url:site_meta"),
+    (re.compile(r"/2018/02/23/the-content/?$", re.IGNORECASE), "url:site_meta"),
+    # Verified in WP category 35675647 (~ Overview) despite omitting "Overview" in title:
+    (re.compile(r"/2017/10/23/black-mirror-white-christmas-2012/?$", re.IGNORECASE), "category:overview"),
+    (re.compile(r"/2022/08/09/soylent-green-1973/?$", re.IGNORECASE), "category:overview"),
+)
+
+
+def classify_post_skip_reason(
+    meta: Dict[str, Any],
+    categories: Optional[List[int]] = None,
+) -> Optional[str]:
+    """
+    Classify whether a Sci-Fi Interfaces post should be excluded from delivery
+    (non-individual UI analysis: Overview, Report Card, Fritzes awards, polls,
+    interviews/bios, events/promos, site housekeeping/meta).
+
+    Returns a short reason string if excluded, or `None` if eligible for delivery.
+    """
+    title = _clean_html_title(meta.get("title"))
+    url = str(meta.get("url") or meta.get("link") or "").strip()
+
+    # 1. WordPress category check (exact verified non-UI categories)
+    raw_cats = categories if categories is not None else meta.get("categories")
+    if isinstance(raw_cats, list):
+        for cid in raw_cats:
+            try:
+                cid_int = int(cid)
+            except (TypeError, ValueError):
+                continue
+            if cid_int in EXCLUDED_CATEGORY_IDS:
+                return EXCLUDED_CATEGORY_IDS[cid_int]
+
+    # 2. Exact URL slug exclusions
+    for rx, reason in _EXCLUDED_URL_PATTERNS:
+        if url and rx.search(url):
+            return reason
+
+    if not title:
+        return None
+
+    # 3. Title-based rules (most specific first)
+    if _REPORT_CARD_SKIP_RE.search(title):
+        return "title:report_card"
+    if _OVERVIEW_SKIP_RE.search(title) and not _OVERVIEW_KEEP_RE.search(title):
+        return "title:overview"
+    if _FRITZES_SKIP_RE.search(title):
+        return "title:fritzes_award"
+    if _POLL_READER_SKIP_RE.search(title):
+        return "title:poll_reader"
+    if _INTERVIEW_BIO_SKIP_RE.search(title):
+        return "title:interview_bio"
+    if _EVENT_PROMO_SKIP_RE.search(title):
+        return "title:event_promo"
+    if _SITE_META_SKIP_RE.search(title):
+        return "title:site_meta"
+
+    return None
+
 
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,7 +291,7 @@ def _normalize_post_record(post: Dict[str, Any], author_map: Optional[Dict[int, 
     author_name = DEFAULT_AUTHOR
     if isinstance(author_id, int) and author_map and author_id in author_map:
         author_name = author_map[author_id]
-    return {
+    rec: Dict[str, Any] = {
         "id": post_id,
         "date": date_short,
         "date_gmt": date_gmt,
@@ -121,6 +300,10 @@ def _normalize_post_record(post: Dict[str, Any], author_map: Optional[Dict[int, 
         "author_id": author_id if isinstance(author_id, int) else None,
         "author": author_name,
     }
+    raw_cats = post.get("categories")
+    if isinstance(raw_cats, list):
+        rec["categories"] = [int(c) for c in raw_cats if isinstance(c, int) or str(c).isdigit()]
+    return rec
 
 
 def _fetch_author_map(author_ids: Set[int], session: Optional[requests.Session] = None) -> Dict[int, str]:
@@ -218,7 +401,7 @@ def initial_sync(
                 "page": page,
                 "orderby": "date",
                 "order": "asc",
-                "_fields": "id,date,date_gmt,link,title,author",
+                "_fields": "id,date,date_gmt,link,title,author,categories",
             }
             resp = None
             for retry in range(SYNC_MAX_429_RETRIES + 1):
@@ -313,7 +496,7 @@ def sync_new_posts(state: Dict[str, Any], state_path: Optional[Path] = None, sav
                     "page": page,
                     "orderby": "date",
                     "order": "desc",
-                    "_fields": "id,date,date_gmt,link,title,author",
+                    "_fields": "id,date,date_gmt,link,title,author,categories",
                 }
                 resp = sess.get(WP_POSTS_API, params=params, headers=REQUEST_HEADERS, timeout=REQUEST_TIMEOUT)
                 if resp.status_code == 429:
@@ -339,13 +522,24 @@ def sync_new_posts(state: Dict[str, Any], state_path: Optional[Path] = None, sav
                 if new_in_batch:
                     author_ids = {int(p["author"]) for p in new_in_batch if isinstance(p.get("author"), int)}
                     author_map = _fetch_author_map(author_ids, session=sess) if author_ids else {}
+                    skipped_ids: Dict[str, Any] = dict(state.get("skipped_ids") or {})
+                    now_date = datetime.now(JST).strftime("%Y-%m-%d")
                     for p in new_in_batch:
                         rec = _normalize_post_record(p, author_map=author_map)
                         posts_index.append(rec)
                         discovered.append(rec)
+                        skip_reason = classify_post_skip_reason(rec)
+                        if skip_reason:
+                            skipped_ids[str(rec["id"])] = {
+                                "reason": skip_reason,
+                                "skipped_at": now_date,
+                                "title": rec.get("title", ""),
+                            }
+                            continue
                         if (not initial_max_gmt or (rec.get("date_gmt") or "") > initial_max_gmt) and rec["id"] not in new_id_set:
                             new_post_ids.append(rec["id"])
                             new_id_set.add(rec["id"])
+                    state["skipped_ids"] = skipped_ids
 
                 if saw_known or len(batch) < NEW_CHECK_PAGE_SIZE:
                     break
@@ -390,6 +584,8 @@ def _build_ordered_queue(
             continue
         if pid in delivered_ids or pid in skipped_ids:
             continue
+        if classify_post_skip_reason(rec):
+            continue
         n_url = curator_sources.normalize_url(rec.get("url") or "")
         if n_url and n_url in norm_seen:
             continue
@@ -424,7 +620,7 @@ def fetch_post_detail(post_id: int) -> Tuple[str, Optional[Dict[str, Any]], str]
     try:
         resp = requests.get(
             f"{WP_POSTS_API}/{post_id}",
-            params={"_fields": "id,date,date_gmt,link,title,author,content,status"},
+            params={"_fields": "id,date,date_gmt,link,title,author,categories,content,status"},
             headers=REQUEST_HEADERS,
             timeout=REQUEST_TIMEOUT,
         )
@@ -447,10 +643,76 @@ def fetch_post_detail(post_id: int) -> Tuple[str, Optional[Dict[str, Any]], str]
         return "retry_later", None, "unexpected_payload"
     if data.get("status") and data.get("status") != "publish":
         return "skip", None, f"status:{data.get('status')}"
+    cat_skip = classify_post_skip_reason(
+        {"title": _clean_html_title(data.get("title")), "url": str(data.get("link") or "")},
+        categories=data.get("categories") if isinstance(data.get("categories"), list) else None,
+    )
+    if cat_skip:
+        return "skip", None, cat_skip
     content_obj = data.get("content") or {}
     if isinstance(content_obj, dict) and content_obj.get("protected"):
         return "skip", None, "protected_content"
     return "ok", data, "ok"
+
+
+def apply_filter_to_state(
+    state_path: Optional[Path] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """
+    Classify every post in `posts_index` using `classify_post_skip_reason()`.
+    Records newly matched non-UI posts in `skipped_ids` (and removes them from `new_post_ids`)
+    unless `dry_run=True`. Does NOT make any HTTP requests.
+    """
+    path = state_path or STATE_FILE
+    state = load_state(path)
+    delivered_ids = {int(x) for x in (state.get("delivered_ids") or [])}
+    skipped_ids: Dict[str, Any] = dict(state.get("skipped_ids") or {})
+    new_post_ids = [int(x) for x in (state.get("new_post_ids") or [])]
+    now_date = datetime.now(JST).strftime("%Y-%m-%d")
+
+    newly_skipped: List[Dict[str, Any]] = []
+    skipped_by_reason: Dict[str, List[Dict[str, Any]]] = {}
+    for rec in state.get("posts_index") or []:
+        pid = int(rec["id"])
+        reason = classify_post_skip_reason(rec)
+        if not reason:
+            continue
+        skipped_by_reason.setdefault(reason, []).append(rec)
+        if pid in delivered_ids:
+            continue
+        if str(pid) not in skipped_ids:
+            skipped_ids[str(pid)] = {
+                "reason": reason,
+                "skipped_at": now_date,
+                "title": rec.get("title", ""),
+            }
+            newly_skipped.append({"id": pid, "date": rec.get("date"), "title": rec.get("title"), "reason": reason})
+
+    if newly_skipped and not dry_run:
+        state["skipped_ids"] = skipped_ids
+        skip_int_set = {int(k) for k in skipped_ids.keys() if str(k).isdigit()}
+        state["new_post_ids"] = [pid for pid in new_post_ids if pid not in skip_int_set]
+        save_state(state, path)
+
+    queue = _build_ordered_queue(state)
+    return {
+        "total_indexed": len(state.get("posts_index") or []),
+        "delivered_count": len(delivered_ids),
+        "filter_matched_total": sum(len(v) for v in skipped_by_reason.values()),
+        "newly_skipped_count": len(newly_skipped),
+        "total_skipped_in_state": len(skipped_ids),
+        "remaining_count": len(queue),
+        "by_reason_counts": {k: len(v) for k, v in sorted(skipped_by_reason.items())},
+        "by_reason_samples": {
+            k: [f"{r['date']} | {r['title']}" for r in v[:5]]
+            for k, v in sorted(skipped_by_reason.items())
+        },
+        "next_10": [
+            {"id": m["id"], "date": m["date"], "title": m["title"], "url": m["url"], "origin": o}
+            for m, o in queue[:10]
+        ],
+    }
 
 
 def pick_next_candidate(
@@ -485,6 +747,28 @@ def pick_next_candidate(
 
     if check_new_posts:
         sync_new_posts(state, state_path=path, save=not dry_run)
+
+    # Record any newly matched non-UI posts into skipped_ids before selecting
+    if not dry_run:
+        skipped_pre: Dict[str, Any] = dict(state.get("skipped_ids") or {})
+        delivered_pre = {int(x) for x in (state.get("delivered_ids") or [])}
+        pre_changed = False
+        now_pre = datetime.now(JST).strftime("%Y-%m-%d")
+        for rec in state.get("posts_index") or []:
+            pid_rec = int(rec["id"])
+            if pid_rec in delivered_pre or str(pid_rec) in skipped_pre:
+                continue
+            r_skip = classify_post_skip_reason(rec)
+            if r_skip:
+                skipped_pre[str(pid_rec)] = {
+                    "reason": r_skip,
+                    "skipped_at": now_pre,
+                    "title": rec.get("title", ""),
+                }
+                pre_changed = True
+        if pre_changed:
+            state["skipped_ids"] = skipped_pre
+            save_state(state, path)
 
     queue = _build_ordered_queue(
         state,
@@ -605,11 +889,17 @@ def main() -> None:
     parser.add_argument("--force-sync", action="store_true", help="Force re-sync full index")
     parser.add_argument("--dry-run", action="store_true", help="Pick next article and extract body without consuming state")
     parser.add_argument("--status", action="store_true", help="Show backlog summary")
+    parser.add_argument("--filter-report", action="store_true", help="Preview individual UI filter results without modifying state")
+    parser.add_argument("--apply-filter", action="store_true", help="Persist non-UI filter exclusions into skipped_ids")
     args = parser.parse_args()
 
     if args.sync or args.force_sync:
         st = initial_sync(force=args.force_sync)
         print(f"[+] Indexed {len(st.get('posts_index') or [])} posts (max_date_gmt={st.get('initial_max_date_gmt')})")
+
+    if args.filter_report or args.apply_filter:
+        rep = apply_filter_to_state(dry_run=not args.apply_filter)
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
 
     if args.status:
         print(json.dumps(get_summary(), ensure_ascii=False, indent=2))
@@ -626,7 +916,7 @@ def main() -> None:
             )
             print(f"    head: {cand['content'][:220]!r}")
 
-    if not (args.sync or args.force_sync or args.status or args.dry_run):
+    if not (args.sync or args.force_sync or args.filter_report or args.apply_filter or args.status or args.dry_run):
         parser.print_help()
 
 

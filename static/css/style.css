@@ -2421,6 +2421,38 @@ textarea {
   white-space: nowrap;
 }
 
+.radar-entry-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+.radar-entry-badge.archive {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--ro-text-secondary);
+  border: 1px solid var(--ro-border-default);
+}
+
+.radar-entry-badge.latest {
+  background: var(--ro-cyan-tint);
+  color: var(--ro-cyan);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+}
+
+.radar-year-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ro-text-muted);
+  padding: 2px 5px;
+  background: var(--ro-inset);
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+}
+
 .radar-source-meta {
   display: inline-flex;
   align-items: center;

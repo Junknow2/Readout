@@ -364,20 +364,291 @@ def _resolve_date(target_date: Optional[str] = None) -> date:
     return datetime.now(JST).date()
 
 
+# Day-of-week thematic query rotation (0=Mon .. 6=Sun) to avoid daily query stagnation
+WEEKDAY_THEMES: Dict[int, Dict[str, Any]] = {
+    0: {
+        "key": "consumer_pain",
+        "label": "生活者の不満・家事/日常",
+        "gnews": [
+            {
+                "name": "GNews Mon: Daily Pain & Chores EN",
+                "category": "consumer_client",
+                "query": '("household chores" OR "daily routine" OR "laundry" OR "cooking" OR "food waste") (data OR sensor OR app OR tracker OR study)',
+                "hl": "en-US", "gl": "US", "ceid": "US:en",
+            },
+            {
+                "name": "GNews Mon: 生活の不満・家事ログ JA",
+                "category": "consumer_client",
+                "query": '("家事" OR "不満" OR "調理" OR "洗濯" OR "食品ロス") ("データ収集" OR "記録アプリ" OR "行動データ" OR "調査") -広告配信',
+                "hl": "ja", "gl": "JP", "ceid": "JP:ja",
+            },
+        ],
+        "tavily": [
+            {
+                "name": "Tavily Mon: Everyday Friction EN",
+                "category": "discovery",
+                "lens": "発想・仕組み",
+                "query": "app turns everyday household annoyance chore pain point into unique behavioral dataset",
+            },
+            {
+                "name": "Tavily Mon: 家事・日常ログ JA",
+                "category": "consumer_client",
+                "lens": "生活者・消費財現場",
+                "query": "家事 育児 調理 不満 日常の困りごと アプリ 行動ログ 独自データ 事例",
+            },
+        ],
+    },
+    1: {
+        "key": "health_noninvasive",
+        "label": "医療・ヘルスケアの非侵襲計測",
+        "gnews": [
+            {
+                "name": "GNews Tue: Non-invasive Health Sensing EN",
+                "category": "discovery",
+                "query": '("non-invasive" OR "passive sensing" OR "smart toilet" OR "voice biomarker" OR "gait") (health OR sleep OR study OR data)',
+                "hl": "en-US", "gl": "US", "ceid": "US:en",
+            },
+            {
+                "name": "GNews Tue: 非侵襲・健康センシング JA",
+                "category": "discovery",
+                "query": '("非侵襲" OR "音声解析" OR "歩行" OR "睡眠" OR "トイレ") ("センサー" OR "計測" OR "体調推定" OR "データ")',
+                "hl": "ja", "gl": "JP", "ceid": "JP:ja",
+            },
+        ],
+        "tavily": [
+            {
+                "name": "Tavily Tue: Non-invasive Biomarkers EN",
+                "category": "discovery",
+                "lens": "新しい行動計測",
+                "query": "non-invasive passive health monitoring smart toilet voice cough gait sensor real-world data",
+            },
+            {
+                "name": "Tavily Tue: 非侵襲・生体データ JA",
+                "category": "discovery",
+                "lens": "新しい行動計測",
+                "query": "非侵襲 センシング 体調 睡眠 声 歩行 トイレ 独自データ 実証 事例",
+            },
+        ],
+    },
+    2: {
+        "key": "urban_mobility_infra",
+        "label": "都市・移動・インフラ",
+        "gnews": [
+            {
+                "name": "GNews Wed: Urban Infra Proxy Data EN",
+                "category": "discovery",
+                "query": '("wastewater" OR "dashcam" OR "smart meter" OR "road sensor" OR "pedestrian") (city OR data OR mapping OR monitoring)',
+                "hl": "en-US", "gl": "US", "ceid": "US:en",
+            },
+            {
+                "name": "GNews Wed: 都市・インフラ計測 JA",
+                "category": "discovery",
+                "query": '("ドラレコ" OR "下水" OR "人流" OR "路面" OR "スマートメーター") ("データ活用" OR "検知" OR "観測" OR "推定")',
+                "hl": "ja", "gl": "JP", "ceid": "JP:ja",
+            },
+        ],
+        "tavily": [
+            {
+                "name": "Tavily Wed: City & Infrastructure Exhaust EN",
+                "category": "discovery",
+                "lens": "副産物データ転用",
+                "query": "city repurposes wastewater dashcam garbage truck utility meter acoustic sensor data",
+            },
+            {
+                "name": "Tavily Wed: 都市インフラ副産物 JA",
+                "category": "discovery",
+                "lens": "副産物データ転用",
+                "query": "都市 インフラ ゴミ収集車 ドラレコ 下水 マンホール 副産物データ 事例",
+            },
+        ],
+    },
+    3: {
+        "key": "food_cpg_client",
+        "label": "食品・消費財・CPG・クライアント活用",
+        "gnews": [
+            {
+                "name": "GNews Thu: CPG First-Party Usage EN",
+                "category": "consumer_client",
+                "query": '("CPG" OR "FMCG" OR "food brand" OR "beverage brand") ("QR code" OR "smart packaging" OR "fan community" OR "usage data") -ROAS -adtech',
+                "hl": "en-US", "gl": "US", "ceid": "US:en",
+            },
+            {
+                "name": "GNews Thu: 食品・消費財の直接データ JA",
+                "category": "consumer_client",
+                "query": '("食品メーカー" OR "飲料メーカー" OR "日用品" OR "化粧品") ("QR" OR "ファンコミュニティ" OR "ID-POS" OR "商品開発") データ活用',
+                "hl": "ja", "gl": "JP", "ceid": "JP:ja",
+            },
+        ],
+        "tavily": [
+            {
+                "name": "Tavily Thu: CPG Direct Insights EN",
+                "category": "consumer_client",
+                "lens": "生活者・消費財現場",
+                "query": "CPG food beverage manufacturer smart packaging QR code co-creation community consumer data case study",
+            },
+            {
+                "name": "Tavily Thu: 消費財商品開発・営業活用 JA",
+                "category": "consumer_client",
+                "lens": "生活者・消費財現場",
+                "query": "消費財 食品 日用品 化粧品 商品開発 営業 現場 ID-POS パッケージQR データ活用 事例",
+            },
+        ],
+    },
+    4: {
+        "key": "retail_unconscious",
+        "label": "小売・店舗・無意識行動",
+        "gnews": [
+            {
+                "name": "GNews Fri: In-Store Shopper Hesitation EN",
+                "category": "consumer_client",
+                "query": '("in-store" OR "smart cart" OR "shelf sensor" OR "dwell time") ("shopper behavior" OR "hesitation" OR "planogram" OR "returns") -ROAS',
+                "hl": "en-US", "gl": "US", "ceid": "US:en",
+            },
+            {
+                "name": "GNews Fri: 店頭・無意識行動計測 JA",
+                "category": "consumer_client",
+                "query": '("売場" OR "棚前" OR "店舗内" OR "スマートカート") ("滞留" OR "視線" OR "迷い" OR "動線" OR "返品") 計測 OR データ',
+                "hl": "ja", "gl": "JP", "ceid": "JP:ja",
+            },
+        ],
+        "tavily": [
+            {
+                "name": "Tavily Fri: Retail Micro-Behavior EN",
+                "category": "consumer_client",
+                "lens": "新しい行動計測",
+                "query": "retail store shelf eye tracking dwell time product pickup hesitation return reason data insights",
+            },
+            {
+                "name": "Tavily Fri: 小売店頭行動データ JA",
+                "category": "consumer_client",
+                "lens": "生活者・消費財現場",
+                "query": "小売 店舗 店頭 棚 視線 滞留 手に取る 迷い 行動計測 データ 事例",
+            },
+        ],
+    },
+    5: {
+        "key": "citizen_science_sensors",
+        "label": "市民科学・研究・ユニークセンサー",
+        "gnews": [
+            {
+                "name": "GNews Sat: Citizen Science & BioBlitz EN",
+                "category": "discovery",
+                "query": '("citizen science" OR "BioBlitz" OR "crowdsourced dataset" OR "participatory sensing") (app OR study OR sensor OR wildlife)',
+                "hl": "en-US", "gl": "US", "ceid": "US:en",
+            },
+            {
+                "name": "GNews Sat: 市民科学・参加型観測 JA",
+                "category": "discovery",
+                "query": '("市民科学" OR "参加型調査" OR "生きもの調査" OR "クラウドソーシング") ("データ" OR "投稿" OR "アプリ" OR "マップ")',
+                "hl": "ja", "gl": "JP", "ceid": "JP:ja",
+            },
+        ],
+        "tavily": [
+            {
+                "name": "Tavily Sat: Creative Citizen Science EN",
+                "category": "discovery",
+                "lens": "発想・仕組み",
+                "query": "citizen science project unusual sensor gamified crowdsourced real-world dataset discovery",
+            },
+            {
+                "name": "Tavily Sat: ユニーク計測・市民科学 JA",
+                "category": "discovery",
+                "lens": "発想・仕組み",
+                "query": "市民科学 ゲーム化 参加型 観測 珍しいセンサー 独自データ 収集 事例",
+            },
+        ],
+    },
+    6: {
+        "key": "analog_frontline",
+        "label": "異業種・現場アナログのデータ化",
+        "gnews": [
+            {
+                "name": "GNews Sun: Analog & Field Worker Data EN",
+                "category": "discovery",
+                "query": '("field worker" OR "agriculture" OR "factory" OR "artisan" OR "logistics") ("analog" OR "acoustic" OR "vibration" OR "photo log") dataset OR sensor',
+                "hl": "en-US", "gl": "US", "ceid": "US:en",
+            },
+            {
+                "name": "GNews Sun: 現場アナログ・異業種データ JA",
+                "category": "discovery",
+                "query": '("農業" OR "工場" OR "物流" OR "介護" OR "職人") ("アナログ" OR "音" OR "振動" OR "点検" OR "日報") データ化',
+                "hl": "ja", "gl": "JP", "ceid": "JP:ja",
+            },
+        ],
+        "tavily": [
+            {
+                "name": "Tavily Sun: Cross-Industry Analog Data EN",
+                "category": "discovery",
+                "lens": "ニッチ独自データ",
+                "query": "digitizing analog frontline records factory vibration acoustic agriculture paper log unique dataset",
+            },
+            {
+                "name": "Tavily Sun: 異業種現場データ化 JA",
+                "category": "discovery",
+                "lens": "ニッチ独自データ",
+                "query": "異業種 現場 アナログ 点検 日報 音 振動 熟練技 データ化 独自データ 事例",
+            },
+        ],
+    },
+}
+
+
+def get_weekday_theme(target_date: Optional[str] = None) -> Dict[str, Any]:
+    """Return the day-of-week theme definition for `target_date` (JST)."""
+    dt = _resolve_date(target_date)
+    wd = dt.weekday()
+    theme = WEEKDAY_THEMES[wd]
+    return {
+        "weekday": wd,
+        "key": theme["key"],
+        "label": theme["label"],
+        "gnews": list(theme["gnews"]),
+        "tavily": list(theme["tavily"]),
+    }
+
+
 def select_daily_google_news_queries(
     target_date: Optional[str] = None,
     per_category: int = 4,
 ) -> List[Dict[str, str]]:
-    """Deterministically rotate 8 Google News queries/day (4 discovery + 4 consumer_client)."""
-    ordinal = _resolve_date(target_date).toordinal()
-    selected: List[Dict[str, str]] = []
-    for pool in (GOOGLE_NEWS_DISCOVERY_POOL, GOOGLE_NEWS_CONSUMER_POOL):
+    """
+    Day-of-week thematic rotation + base pool rotation (default 8 queries/day:
+    2 weekday-themed EN/JA + 6 rotated across discovery & consumer_client).
+    """
+    dt = _resolve_date(target_date)
+    ordinal = dt.toordinal()
+    theme = get_weekday_theme(target_date)
+    theme_queries = theme["gnews"]
+
+    total_target = max(2, per_category * 2)
+    selected: List[Dict[str, str]] = list(theme_queries[:2])
+    seen_names = {q["name"] for q in selected}
+
+    disc_have = sum(1 for q in selected if q["category"] == "discovery")
+    cons_have = sum(1 for q in selected if q["category"] == "consumer_client")
+    disc_need = max(0, per_category - disc_have)
+    cons_need = max(0, per_category - cons_have)
+
+    for pool, need in (
+        (GOOGLE_NEWS_DISCOVERY_POOL, disc_need),
+        (GOOGLE_NEWS_CONSUMER_POOL, cons_need),
+    ):
         n = len(pool)
-        count = min(per_category, n)
-        start = (ordinal * count) % n
-        for i in range(count):
-            selected.append(pool[(start + i) % n])
-    return selected
+        if n == 0 or need <= 0:
+            continue
+        start = (ordinal * 3) % n
+        added = 0
+        for offset in range(n):
+            if added >= need:
+                break
+            q = pool[(start + offset) % n]
+            if q["name"] in seen_names:
+                continue
+            selected.append(q)
+            seen_names.add(q["name"])
+            added += 1
+
+    return selected[:total_target]
 
 
 def select_daily_tavily_queries(
@@ -385,33 +656,55 @@ def select_daily_tavily_queries(
     max_queries: int = MAX_TAVILY_QUERIES,
 ) -> List[Dict[str, str]]:
     """
-    Deterministically rotate Tavily queries per day, strictly capped at <= 6 credits/run.
-    Always picks 4 discovery/lens queries (cycling EN/JA across all 5 lenses) + 2 consumer_client queries.
+    Deterministically rotate Tavily queries using the day-of-week theme + lens/consumer pools.
+    Strictly capped at <= 6 credits/run.
     """
     cap = max(0, min(MAX_TAVILY_QUERIES, int(max_queries)))
     if cap == 0:
         return []
-    ordinal = _resolve_date(target_date).toordinal()
-    consumer_count = min(2, max(1, cap // 3), len(TAVILY_CONSUMER_POOL))
-    lens_count = min(cap - consumer_count, len(TAVILY_LENS_POOL))
+    dt = _resolve_date(target_date)
+    ordinal = dt.toordinal()
+    theme = get_weekday_theme(target_date)
 
     selected: List[Dict[str, str]] = []
-    # Rotate across lens pool with stride so each day mixes multiple distinct lenses
+    seen_names: Set[str] = set()
+
+    # Start with up to 2 weekday-themed queries (EN + JA)
+    for q in theme["tavily"]:
+        if len(selected) >= min(2, cap):
+            break
+        selected.append(q)
+        seen_names.add(q["name"])
+
+    # Fill remaining slots with balanced consumer_client (up to 2 total) & lens rotation
+    cons_have = sum(1 for q in selected if q["category"] == "consumer_client")
+    cons_need = max(0, min(2 - cons_have, cap - len(selected)))
+    cons_start = ordinal % len(TAVILY_CONSUMER_POOL)
+    for offset in range(len(TAVILY_CONSUMER_POOL)):
+        if cons_need <= 0 or len(selected) >= cap:
+            break
+        q = TAVILY_CONSUMER_POOL[(cons_start + offset) % len(TAVILY_CONSUMER_POOL)]
+        if q["name"] in seen_names:
+            continue
+        selected.append(q)
+        seen_names.add(q["name"])
+        cons_need -= 1
+
     lens_start = (ordinal * 3) % len(TAVILY_LENS_POOL)
-    for i in range(lens_count):
-        selected.append(TAVILY_LENS_POOL[(lens_start + i * 2) % len(TAVILY_LENS_POOL)])
-    # Deduplicate safety if pool size is even
-    seen_names = {q["name"] for q in selected}
+    for offset in range(len(TAVILY_LENS_POOL)):
+        if len(selected) >= cap:
+            break
+        q = TAVILY_LENS_POOL[(lens_start + offset * 2) % len(TAVILY_LENS_POOL)]
+        if q["name"] not in seen_names:
+            selected.append(q)
+            seen_names.add(q["name"])
     for q in TAVILY_LENS_POOL:
-        if len(selected) >= lens_count:
+        if len(selected) >= cap:
             break
         if q["name"] not in seen_names:
             selected.append(q)
             seen_names.add(q["name"])
 
-    cons_start = ordinal % len(TAVILY_CONSUMER_POOL)
-    for i in range(consumer_count):
-        selected.append(TAVILY_CONSUMER_POOL[(cons_start + i) % len(TAVILY_CONSUMER_POOL)])
     return selected[:cap]
 
 
@@ -739,6 +1032,8 @@ def fetch_all_radar_candidates(
     max_tavily_queries: int = MAX_TAVILY_QUERIES,
 ) -> Dict[str, Any]:
     """Run all 3 source systems and return deduplicated candidates + source statistics."""
+    theme = get_weekday_theme(target_date)
+    print(f"[Radar/Sources] Weekday theme ({target_date or 'today'}): {theme['label']}", flush=True)
     print(f"[Radar/Sources] Fetching specialist RSS ({len(SPECIALIST_FEEDS)} sources)...", flush=True)
     rss_items, rss_stats = fetch_specialist_rss()
     print(f"  -> specialist_rss raw: {len(rss_items)}", flush=True)
@@ -776,6 +1071,7 @@ def fetch_all_radar_candidates(
             "tavily": sum(1 for c in deduped if c["source_type"] == "tavily"),
         },
         "tavily_credits": tavily_credits,
+        "weekday_theme": {"weekday": theme["weekday"], "key": theme["key"], "label": theme["label"]},
         "source_stats": {
             "specialist_rss": rss_stats,
             "google_news_rss": gnews_stats,

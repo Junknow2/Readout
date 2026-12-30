@@ -30,7 +30,7 @@
   let dualSwitchedFromTrackId = null;
   let mediaSessionHandlersBound = false;
   const APP_VERSION = 'v21';
-  const CACHE_NAME = 'readout-v21';
+  const CACHE_NAME = 'readout-v23';
   const MEDIA_SESSION_POS_THROTTLE_MS = 2000;
   const STALL_RECOVERY_DELAY_MS = 6000;
   const MAX_STALL_RECOVERIES_PER_TRACK = 3;
@@ -2832,6 +2832,7 @@
     if (srcType === 'specialist_rss') return 'RSS';
     if (srcType === 'google_news_rss') return 'GNews';
     if (srcType === 'tavily') return 'Tavily';
+    if (srcType === 'archive') return 'Archive';
     return srcType || '';
   }
 
@@ -2874,6 +2875,12 @@
     const items = radarData.items || [];
     const discCount = items.filter((it) => it.category === 'discovery').length;
     const consCount = items.filter((it) => it.category === 'consumer_client').length;
+    const archCount = items.filter((it) => it.entry_type === 'archive').length;
+    const latestCount = items.filter((it) => it.entry_type === 'latest').length;
+    const hasHybrid = archCount > 0 || latestCount > 0;
+    const countBreakdown = hasHybrid
+      ? `最新 ${latestCount} / アーカイブ ${archCount}`
+      : `発想 ${discCount} / 消費財 ${consCount}`;
     const durSec = Number(radarData.audio_duration_sec || 0);
     const aStatus = radarData.audio_status || 'pending';
     const engineHtml = renderEngineBadge(radarData.tts_engine);
@@ -2890,7 +2897,7 @@
     }
 
     radarDigestStats.innerHTML = `
-      <span>全 <strong>${items.length}</strong> 件（発想 ${discCount} / 消費財 ${consCount}）</span>
+      <span>全 <strong>${items.length}</strong> 件（${countBreakdown}）</span>
       ${audioBadge}
       ${engineHtml}
     `;
@@ -2961,11 +2968,25 @@
 
       card.className = 'radar-card';
       card.dataset.category = cat;
+      const isArchive = item.entry_type === 'archive';
+      const entryBadgeHtml = isArchive
+        ? `<span class="radar-entry-badge archive">アーカイブ</span>`
+        : item.entry_type === 'latest'
+        ? `<span class="radar-entry-badge latest">最新</span>`
+        : '';
+      const yearBadgeHtml = (isArchive && item.year_hint)
+        ? `<span class="radar-year-badge">${escapeHtml(item.year_hint)}</span>`
+        : '';
+      const lensText = (isArchive && item.domain && item.method)
+        ? `${item.domain} / ${item.method}`
+        : (item.lens || '');
       card.innerHTML = `
         <div class="radar-card-head">
           <div class="radar-badges-left">
+            ${entryBadgeHtml}
+            ${yearBadgeHtml}
             <span class="radar-cat-badge ${cat}">${catLabel}</span>
-            <span class="radar-lens-badge">${escapeHtml(item.lens || '')}</span>
+            <span class="radar-lens-badge">${escapeHtml(lensText)}</span>
           </div>
           <span class="radar-source-meta">
             ${srcTypeLabel ? `<span class="radar-source-type-tag">${escapeHtml(srcTypeLabel)}</span>` : ''}

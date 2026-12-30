@@ -33,6 +33,7 @@ from mutagen.mp3 import MP3
 
 import poc_pipeline
 import queue_manager
+import radar_archive
 import radar_sources
 import usage_tracker
 
@@ -81,6 +82,7 @@ def ensure_dirs() -> None:
             {
                 "seen_urls": [],
                 "seen_titles": [],
+                "recent_topics": [],
                 "updated_at": datetime.now(JST).isoformat(),
             },
         )
@@ -160,12 +162,169 @@ def load_history() -> Dict[str, Any]:
         data["seen_urls"] = []
     if not isinstance(data.get("seen_titles"), list):
         data["seen_titles"] = []
+    if not isinstance(data.get("recent_topics"), list):
+        data["recent_topics"] = []
     return data
 
 
 def save_history(history: Dict[str, Any]) -> None:
     history["updated_at"] = datetime.now(JST).isoformat()
     _atomic_write_json(HISTORY_FILE, history)
+
+
+_GENERIC_SOURCE_NAMES = {
+    "pr times", "digital pr platform", "google news", "yahoo!ニュース",
+    "excite", "livedoor", "atpress", "valuepress", "dreamnews",
+}
+
+
+def _infer_entity_for_topic(item: Dict[str, Any]) -> str:
+    ent = str(item.get("entity") or "").strip()
+    if ent:
+        return ent[:60]
+    src = str(item.get("source_name") or "").strip()
+    if src and src.lower() not in _GENERIC_SOURCE_NAMES and not re.match(r"^[a-z0-9\-]+\.[a-z]{2,}$", src.lower()):
+        return src[:40]
+    return ""
+
+
+def _parse_date_safe(date_str: Optional[str]) -> Optional[datetime]:
+    if not date_str or not is_valid_date_str(str(date_str)[:10]):
+        return None
+    try:
+        return datetime.strptime(str(date_str)[:10], "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def backfill_recent_topics_from_dailies(
+    history: Dict[str, Any],
+    *,
+    ref_date_str: Optional[str] = None,
+    days: int = 30,
+) -> int:
+    """Populate missing `recent_topics` entries from existing `data/radar/daily_*.json` files."""
+    ensure_dirs()
+    ref_dt = _parse_date_safe(ref_date_str or today_jst_str()) or datetime.now(JST).replace(tzinfo=None)
+    cutoff_dt = ref_dt - timedelta(days=days)
+
+    recent = history.setdefault("recent_topics", [])
+    existing_urls: Set[str] = {
+        radar_sources.normalize_url(t.get("url") or "")
+        for t in recent
+        if isinstance(t, dict) and t.get("url")
+    }
+    added = 0
+
+    for p in sorted(RADAR_DIR.glob("daily_*.json")):
+        m = re.match(r"^daily_(\d{4}-\d{2}-\d{2})\.json$", p.name)
+        if not m:
+            continue
+        d_str = m.group(1)
+        d_dt = _parse_date_safe(d_str)
+        if not d_dt or d_dt < cutoff_dt or d_dt > ref_dt + timedelta(days=1):
+            continue
+        doc = _read_json(p)
+        if not isinstance(doc, dict):
+            continue
+        for it in doc.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            raw_url = str(it.get("url") or "").strip()
+            nurl = radar_sources.normalize_url(raw_url)
+            if not nurl or nurl in existing_urls:
+                continue
+            topic = str(it.get("topic_1line") or it.get("catchy_headline") or it.get("original_title") or "").strip()
+            if not topic:
+                continue
+            entity = _infer_entity_for_topic(it)
+            recent.append(
+                {
+                    "date": d_str,
+                    "entity": entity,
+                    "topic": topic[:100],
+                    "url": raw_url,
+                }
+            )
+            existing_urls.add(nurl)
+            added += 1
+
+    if added > 0:
+        recent.sort(key=lambda x: str(x.get("date") or ""))
+    return added
+
+
+def get_recent_topics(
+    history: Dict[str, Any],
+    *,
+    ref_date_str: Optional[str] = None,
+    days: int = 30,
+) -> List[Dict[str, str]]:
+    """Return `recent_topics` entries within the last `days` days (excluding entries after `ref_date_str`)."""
+    ref_dt = _parse_date_safe(ref_date_str or today_jst_str()) or datetime.now(JST).replace(tzinfo=None)
+    cutoff_dt = ref_dt - timedelta(days=days)
+    out: List[Dict[str, str]] = []
+    for entry in history.get("recent_topics") or []:
+        if not isinstance(entry, dict):
+            continue
+        d_str = str(entry.get("date") or "")[:10]
+        d_dt = _parse_date_safe(d_str)
+        if d_dt is None:
+            continue
+        if cutoff_dt <= d_dt <= ref_dt:
+            out.append(
+                {
+                    "date": d_str,
+                    "entity": str(entry.get("entity") or "").strip(),
+                    "topic": str(entry.get("topic") or "").strip(),
+                    "url": str(entry.get("url") or "").strip(),
+                }
+            )
+    return out
+
+
+def append_recent_topics(
+    history: Dict[str, Any],
+    items: List[Dict[str, Any]],
+    date_str: str,
+    *,
+    keep_days: int = 60,
+) -> int:
+    """Append newly delivered items to `history['recent_topics']` and prune entries older than `keep_days`."""
+    ref_dt = _parse_date_safe(date_str) or datetime.now(JST).replace(tzinfo=None)
+    prune_cutoff = ref_dt - timedelta(days=keep_days)
+    recent = [
+        e for e in (history.get("recent_topics") or [])
+        if isinstance(e, dict) and (_parse_date_safe(e.get("date")) or ref_dt) >= prune_cutoff
+    ]
+    existing_urls: Set[str] = {
+        radar_sources.normalize_url(e.get("url") or "")
+        for e in recent
+        if e.get("url")
+    }
+    added = 0
+    for it in items:
+        raw_url = str(it.get("url") or "").strip()
+        nurl = radar_sources.normalize_url(raw_url)
+        if nurl and nurl in existing_urls:
+            continue
+        topic = str(it.get("topic_1line") or it.get("catchy_headline") or "").strip()
+        if not topic:
+            continue
+        entity = _infer_entity_for_topic(it)
+        recent.append(
+            {
+                "date": date_str,
+                "entity": entity,
+                "topic": topic[:100],
+                "url": raw_url,
+            }
+        )
+        if nurl:
+            existing_urls.add(nurl)
+        added += 1
+    history["recent_topics"] = recent
+    return added
 
 
 def list_radar_dates() -> List[str]:
@@ -307,7 +466,13 @@ def _call_radar_llm(
         return text
 
 
-def build_selection_prompt(candidates: List[Dict[str, Any]]) -> str:
+def build_selection_prompt(
+    candidates: List[Dict[str, Any]],
+    *,
+    recent_topics: Optional[List[Dict[str, str]]] = None,
+    weekday_theme: Optional[Dict[str, Any]] = None,
+    max_latest: int = 5,
+) -> str:
     lines: List[str] = []
     for c in candidates:
         cat_hint = c.get("category_hint", "")
@@ -318,46 +483,70 @@ def build_selection_prompt(candidates: List[Dict[str, Any]]) -> str:
         )
     catalog = "\n\n".join(lines)
 
+    recent_list = recent_topics or []
+    if recent_list:
+        rt_lines = [
+            f"- [{r.get('date', '')}] {r.get('entity') or '主体不明'} — {r.get('topic', '')}"
+            for r in recent_list[-180:]
+        ]
+        recent_block = "\n".join(rt_lines)
+    else:
+        recent_block = "（直近30日の既出トピックなし）"
+
+    theme_line = ""
+    if weekday_theme and weekday_theme.get("label"):
+        theme_line = f"本日の曜日重点テーマ: **{weekday_theme['label']}**（このテーマに合致する良質な新作があれば優先して拾ってください）。\n"
+
     return f"""あなたは生活者・市場データ・マーケティングリサーチ会社の企画＆R&D視点を持つ「Readout Radar」の編集者です。
 
-以下の実データ候補一覧から、**合計 18〜22 件**（目安：`discovery` **11〜13 件** ＋ `consumer_client` **7〜9 件**）を厳選してください。
+本日は「最新ニュース枠 ＋ 過去アーカイブ枠」のハイブリッド構成です。
+以下の最新候補一覧から、**本当に目新しく発想のヒントになる「最新枠」を 0〜{max_latest} 件**（目安：3〜5 件）厳選してください。
+※**無理に本数を埋める必要はありません**。直近30日の既出と被るものや既視感の強いニュースしかない場合、良質な新作が 0〜2 件（あるいは 0 件）でも構いません（不足分は過去アーカイブ枠で補填されます）。
+{theme_line}
+### 意味的重複排除（直近30日の既出トピック：最重要）
+以下と**同一の企業・製品・サービス・実質同じニュースや切り口**は、媒体やタイトル・言い回しが違っていても**必ず除外**してください。
+{recent_block}
 
-### 2カテゴリ構成
-1. `discovery`（発想・ユニーク計測枠：11〜13 件）
-   - 以下のいずれかの `lens` を付けること：
+### 同日内の重複排除（厳守）
+- 同一候補群の中にある同じ企業・同じ製品・同じプレスリリース記事（例：パナソニックのカメラ付き冷蔵庫に関する複数媒体の報道）は、最も情報量が多い **1 本だけ** に絞ってください。
+
+### 2カテゴリ（`category`）
+1. `discovery`（発想・ユニーク計測枠）
+   - `lens` は以下のいずれか：
      - `発想・仕組み`（ローテクでも参加したくなる設計、日常の不満解決のついで、ゲーム化、市民科学など）
      - `新しい行動計測`（アンケートでは取れない無意識・非接触・ウェアラブル・音声・画像等の行動計測）
      - `副産物データ転用`（別目的のログ、レシート、下水、廃棄物、設備ログなどの転用）
      - `ニッチ独自データ`（大手パネルが拾えない特定層・生活場面・地域・現場のデータ）
      - `データ流通`（データ協同組合、生活者への還元、独自データセット販売・ライセンスなど）
-2. `consumer_client`（生活者・消費財×クライアント現場枠：7〜9 件）
+2. `consumer_client`（生活者・消費財×クライアント現場枠）
    - `lens` は `生活者・消費財現場`（または内容に応じて上記5レンズでも可）
-   - 対象：食品・飲料・日用品・化粧品・家電など消費財メーカーの直接データ獲得（スマートパッケージ・QR・コネクテッド家電・診断アプリ・コミュニティ・返品/不満データ）、使用シーン計測（調理・冷蔵庫・スキンケア・家事・店舗内の迷い行動）、営業・商品開発・店頭でのクライアント現場データ活用（ID-POS 現場活用など）。
+   - 対象：食品・飲料・日用品・化粧品・家電など消費財メーカーの直接データ獲得（スマートパッケージ・QR・コネクテッド家電・診断アプリ・コミュニティ・返品/不満データ）、使用シーン計測、営業・商品開発・店頭でのクライアント現場データ活用（ID-POS 現場活用など）。
 
 ### 明示的除外ルール（厳守）
-以下は既視感が強くノイズになるため**必ず弾くこと**：
 - 「〇〇データで広告ターゲティング開始」「リテールメディア広告枠拡充」「ROAS 改善」などのアドテク・広告配信ニュース
 - 調査会社・SaaS の定型サービス紹介やPR色だけのプレスリリース
 - 抽象的な「AIが変える」論評、四半期決算・株価・人事・買収速報
 - データ収集・計測・生活者インサイトに接続しない純粋なガジェット/エンタメ/DIY工作
 
 ### 表現ルール
-- `catchy_headline`: 走り終わったあとに見返して「あ、これこれ」と情景が浮かぶ具体的な 1 行見出し（28〜44文字目安）。
+- `entity`: 企業・製品・自治体・研究機関などの主体名（例：`パナソニック`、`キリン`、`Zooniverse`）。次回の重複排除に使うため正確に抽出すること。
+- `topic_1line`: 1行の話題要約（例：`冷蔵庫AIカメラで食材使い切りを支援`）。
+- `catchy_headline`: 走り終わったあとに見返して情景が浮かぶ具体的な 1 行見出し（28〜44文字目安）。
 - `summary_ja`: 2〜3 行の落ち着いた日本語。どんなきっかけ・不満か → 何のデータをどう集めているか。
 - `why_interesting`: 独自データ・クライアント視点で何が面白いか（1 行、28〜55文字目安）。
-- 煽り語（画期的、革新的、衝撃的、劇的、パラダイムシフト等）は使わず、候補の TITLE / SNIPPET に書かれた事実だけを基に記述し、推測・捏造をしないこと。
-- 可能な範囲で `specialist_rss` / `google_news_rss` / `tavily` からバランスよく選ぶこと（ただし質を最優先し、基準未満の水増しはしない）。
-- 同一トピックの重複は 1 件に絞ること。
+- 煽り語（画期的、革新的、衝撃的、劇的、パラダイムシフト等）は使わず、候補の TITLE / SNIPPET に書かれた事実だけを基に記述すること。
 
 ### 出力形式（厳守：JSON オブジェクトのみ）
 ```json
 {{
-  "curator_note": "本日の収集全体の傾向と 3 系統それぞれの特徴（2 文以内）",
+  "curator_note": "本日の最新候補全体の傾向と、選定・除外の観察（2 文以内）",
   "items": [
     {{
       "candidate_id": "C001",
       "category": "discovery",
       "lens": "発想・仕組み",
+      "entity": "企業/研究主体名",
+      "topic_1line": "1行の話題要約",
       "catchy_headline": "...",
       "summary_ja": "...",
       "why_interesting": "..."
@@ -371,33 +560,45 @@ def build_selection_prompt(candidates: List[Dict[str, Any]]) -> str:
 """
 
 
+def _norm_entity_key(text: str) -> str:
+    return re.sub(r"[\s\-_・.,/()（）「」『』\[\]]+", "", (text or "").lower())
+
+
 def select_items_from_candidates(
     candidates: List[Dict[str, Any]],
     date_str: str,
+    *,
+    recent_topics: Optional[List[Dict[str, str]]] = None,
+    weekday_theme: Optional[Dict[str, Any]] = None,
+    max_latest: int = 5,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """
-    Use `gpt-6-luna` to select 18-22 items.
+    Use `gpt-6-luna` to select 0-5 genuinely fresh latest items (never padding!).
     Strictly binds `url`, `source_type`, `source_name`, `original_title`, `published_at`
     from `cand_map[candidate_id]` rather than trusting LLM output.
     """
     if not candidates:
-        return [], "新規候補が 0 件でした。"
+        return [], "新規候補が 0 件のため、アーカイブ事例を中心に構成します。"
 
-    # Keep prompt crisp & cost-controlled (cap at 240 candidates, balanced across source types & categories)
-    if len(candidates) > 240:
+    # Keep prompt crisp & cost-controlled (cap at 220 candidates, balanced across source types)
+    if len(candidates) > 220:
         by_type: Dict[str, List[Dict[str, Any]]] = {"specialist_rss": [], "google_news_rss": [], "tavily": []}
         for c in candidates:
             by_type.setdefault(c.get("source_type", "specialist_rss"), []).append(c)
         trimmed: List[Dict[str, Any]] = []
-        # Take all tavily (usually <= 48), up to 80 gnews, rest specialist_rss
-        trimmed.extend(by_type.get("tavily", [])[:60])
-        trimmed.extend(by_type.get("google_news_rss", [])[:80])
-        rem = max(0, 240 - len(trimmed))
+        trimmed.extend(by_type.get("tavily", [])[:55])
+        trimmed.extend(by_type.get("google_news_rss", [])[:75])
+        rem = max(0, 220 - len(trimmed))
         trimmed.extend(by_type.get("specialist_rss", [])[:rem])
         candidates = trimmed
 
     cand_map = {c["candidate_id"]: c for c in candidates}
-    prompt = build_selection_prompt(candidates)
+    prompt = build_selection_prompt(
+        candidates,
+        recent_topics=recent_topics,
+        weekday_theme=weekday_theme,
+        max_latest=max_latest,
+    )
 
     raw = _call_radar_llm(
         prompt,
@@ -412,6 +613,7 @@ def select_items_from_candidates(
     selected: List[Dict[str, Any]] = []
     seen_cids: Set[str] = set()
     seen_nurls: Set[str] = set()
+    seen_entities: Set[str] = set()
 
     for entry in raw_items:
         if not isinstance(entry, dict):
@@ -424,8 +626,16 @@ def select_items_from_candidates(
         if not nurl or nurl in seen_nurls:
             continue
 
+        entity = str(entry.get("entity") or "").strip()
+        nent = _norm_entity_key(entity)
+        # Same-day entity duplicate guard (skip only if specific entity >= 4 chars already picked)
+        if len(nent) >= 4 and nent in seen_entities:
+            continue
+
         seen_cids.add(cid)
         seen_nurls.add(nurl)
+        if len(nent) >= 4:
+            seen_entities.add(nent)
 
         category = str(entry.get("category") or orig.get("category_hint") or "discovery").strip()
         if category not in VALID_CATEGORIES:
@@ -439,14 +649,18 @@ def select_items_from_candidates(
         headline = str(entry.get("catchy_headline") or orig.get("title") or "").strip()
         summary_ja = str(entry.get("summary_ja") or "").strip()
         why_interesting = str(entry.get("why_interesting") or "").strip()
+        topic_1line = str(entry.get("topic_1line") or headline).strip()
         if not headline or not summary_ja:
             continue
 
         selected.append(
             {
                 "id": f"radar_{date_str}_{len(selected) + 1:02d}",
+                "entry_type": "latest",
                 "category": category,
                 "lens": lens,
+                "entity": entity,
+                "topic_1line": topic_1line,
                 "catchy_headline": headline,
                 "summary_ja": summary_ja,
                 "why_interesting": why_interesting,
@@ -461,10 +675,58 @@ def select_items_from_candidates(
                 "matrix_sent_at": None,
             }
         )
-        if len(selected) >= 22:
+        if len(selected) >= max_latest:
             break
 
     return selected, curator_note
+
+
+def compute_hybrid_archive_count(latest_count: int) -> int:
+    """
+    Hybrid daily target: 10-14 total items/day (aim ~10-12 when latest is thin).
+      - Latest 0..2 -> fill with archive to reach ~10-12 total (capped at 10 archive)
+      - Latest 3    -> 8 archive (total 11)
+      - Latest 4..5 -> 7 archive (total 11..12)
+    """
+    lc = max(0, int(latest_count))
+    if lc <= 2:
+        return min(10, max(8, 12 - lc))
+    if lc == 3:
+        return 8
+    return 7
+
+
+def convert_archive_to_radar_item(arch: Dict[str, Any], date_str: str, seq_num: int) -> Dict[str, Any]:
+    """Map an `archive_pool.json` item into a Radar daily card item."""
+    category = str(arch.get("category") or "discovery").strip()
+    if category not in VALID_CATEGORIES:
+        category = "discovery"
+    lens = str(arch.get("lens") or "").strip()
+    if lens not in VALID_LENSES:
+        lens = "発想・仕組み"
+    return {
+        "id": f"radar_{date_str}_{seq_num:02d}",
+        "entry_type": "archive",
+        "archive_id": arch.get("id") or "",
+        "year_hint": str(arch.get("year_hint") or "").strip(),
+        "domain": str(arch.get("domain") or "").strip(),
+        "method": str(arch.get("method") or "").strip(),
+        "entity": str(arch.get("entity") or "").strip(),
+        "topic_1line": str(arch.get("title") or "").strip(),
+        "category": category,
+        "lens": lens,
+        "catchy_headline": str(arch.get("title") or "").strip(),
+        "summary_ja": str(arch.get("summary_ja") or "").strip(),
+        "why_interesting": str(arch.get("why_interesting_ja") or "").strip(),
+        "source_name": str(arch.get("source_name") or "").strip(),
+        "source_type": "archive",
+        "url": str(arch.get("url") or "").strip(),
+        "original_title": str(arch.get("title") or "").strip(),
+        "published_at": str(arch.get("year_hint") or "").strip(),
+        "sent_to_matrix": False,
+        "matrix_note_id": None,
+        "matrix_sent_at": None,
+    }
 
 
 def sanitize_radar_script(text: str) -> str:
@@ -478,23 +740,65 @@ def sanitize_radar_script(text: str) -> str:
     return cleaned.strip()
 
 
-def build_digest_script_prompt(items: List[Dict[str, Any]], date_str: str) -> str:
-    discovery_items = [it for it in items if it.get("category") == "discovery"]
-    consumer_items = [it for it in items if it.get("category") == "consumer_client"]
+def build_digest_script_prompt(
+    items: List[Dict[str, Any]],
+    date_str: str,
+    *,
+    weekday_theme: Optional[Dict[str, Any]] = None,
+) -> str:
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", date_str)
+    spoken_date = f"{int(m.group(2))}月{int(m.group(3))}日" if m else date_str
 
-    def fmt_block(lst: List[Dict[str, Any]]) -> str:
+    def fmt_block(lst: List[Dict[str, Any]], include_meta: bool = False) -> str:
         out = []
         for it in lst:
+            meta = ""
+            if include_meta:
+                bits = [b for b in (it.get("year_hint"), it.get("domain"), it.get("method")) if b]
+                if bits:
+                    meta = f" / 背景: {'・'.join(bits)}"
             out.append(
-                f"- レンズ: {it['lens']} / 媒体: {it['source_name']}\n"
+                f"- レンズ: {it['lens']} / 媒体: {it['source_name']}{meta}\n"
                 f"  見出し: {it['catchy_headline']}\n"
                 f"  要約: {it['summary_ja']}\n"
                 f"  面白み: {it['why_interesting']}"
             )
         return "\n".join(out) if out else "（該当なし）"
 
-    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", date_str)
-    spoken_date = f"{int(m.group(2))}月{int(m.group(3))}日" if m else date_str
+    has_archive = any(it.get("entry_type") == "archive" for it in items)
+    if has_archive:
+        latest_items = [it for it in items if it.get("entry_type") != "archive"]
+        archive_items = [it for it in items if it.get("entry_type") == "archive"]
+        theme_note = f"今日のテーマは「{weekday_theme['label']}」です。" if (weekday_theme and weekday_theme.get("label")) else ""
+        return f"""あなたはランニング中や移動中に気持ちよく聴き流せる「独自データ・生活者レーダー」の音声台本ライターです。
+
+本日は「最新ニュース」と「過去の実例から拾った発想のヒント（アーカイブ）」のハイブリッド構成（全 {len(items)} 件）です。
+ラジオのショートトピックコーナーのような、落ち着いた自然な日本語の読み上げ台本を 1 本作成してください。
+
+【構成（厳守）】
+1. 短い導入（1〜2 文、例：「{spoken_date}のレーダーです。{theme_note}最新の動きと、過去の実例から発想のヒントをご紹介します。」）
+2. 最新トピック（{len(latest_items)} 件、0 件なら省略し「今日は過去の実例から、発想のヒントになる事例を集めてご紹介します。」と繋ぐ）
+3. 自然な転換の 1 文（最新がある場合：「続いて、過去の実例から拾った発想のヒントです。」）
+4. アーカイブ事例（{len(archive_items)} 件）を、年代や領域・取得手段（音・ゴミ・レシート・アナログ工夫など）の面白みが伝わるように紹介
+5. 短い結び（1〜2 文。応援や過剰な挨拶は避け、さらっと締める）
+
+【絶対ルール】
+- **番号の読み上げは全面禁止**（「1つ目」「2番目」「続いて3件目」「第1に」等は絶対に使わない）。代わりに「まずは」「続いて」「一方、」「ほかにも」「こんな事例もあります」など自然な接続で繋ぐこと。
+- **1 件あたり 130〜180 字程度** でテンポよくまとめ、全体の尺が気持ちよく聴き流せる長さにすること。
+- 大げさな煽り表現（「画期的」「革新的」「衝撃的」「驚くべき」「ゲームチェンジャー」など）を避け、落ち着いた自然な日本語（「です・ます」調）で書くこと。
+- 元の要約にない数値や年号・仕様を捏造しないこと。
+- 見出し記号（#）、箇条書き記号（-・*）、URL、絵文字、ト書き（（音楽）など）は一切出力せず、句読点中心のプレーンテキストのみ出力すること。
+- 年号や数値は `2019年` や `30%` のように半角アラビア数字で書くこと。
+
+【最新トピック（{len(latest_items)} 件）】
+{fmt_block(latest_items)}
+
+【過去アーカイブ・発想のヒント（{len(archive_items)} 件）】
+{fmt_block(archive_items, include_meta=True)}
+"""
+
+    discovery_items = [it for it in items if it.get("category") == "discovery"]
+    consumer_items = [it for it in items if it.get("category") == "consumer_client"]
 
     return f"""あなたはランニング中や移動中に気持ちよく聴き流せる「独自データ・生活者レーダー」の音声台本ライターです。
 
@@ -523,8 +827,13 @@ def build_digest_script_prompt(items: List[Dict[str, Any]], date_str: str) -> st
 """
 
 
-def generate_digest_script(items: List[Dict[str, Any]], date_str: str) -> str:
-    prompt = build_digest_script_prompt(items, date_str)
+def generate_digest_script(
+    items: List[Dict[str, Any]],
+    date_str: str,
+    *,
+    weekday_theme: Optional[Dict[str, Any]] = None,
+) -> str:
+    prompt = build_digest_script_prompt(items, date_str, weekday_theme=weekday_theme)
     raw = _call_radar_llm(
         prompt,
         feature="radar_script",
@@ -594,13 +903,19 @@ async def run_daily_radar(
 
     try:
         history = load_history()
+        backfilled_n = backfill_recent_topics_from_dailies(history, ref_date_str=target_date, days=30)
+        if backfilled_n > 0:
+            print(f"[Radar] Backfilled {backfilled_n} recent_topics from existing daily JSONs.", flush=True)
+            save_history(history)
+        recent_topics = get_recent_topics(history, ref_date_str=target_date, days=30)
         seen_urls = set(history.get("seen_urls", []))
         seen_titles = set(history.get("seen_titles", []))
+        weekday_theme = radar_sources.get_weekday_theme(target_date)
 
-        # Phase 1: Hybrid source collection
+        # Phase 1: Hybrid source collection (day-of-week rotated queries)
         _update_status(
             phase="collecting",
-            message="RSS / Google News / Tavily から候補を収集中...",
+            message=f"RSS / Google News / Tavily から候補を収集中（{weekday_theme['label']}）...",
             progress=15,
             date=target_date,
         )
@@ -612,22 +927,56 @@ async def run_daily_radar(
             max_tavily_queries=max_tavily_queries,
         )
         candidates = collect_res["candidates"]
-        if not candidates:
-            raise RuntimeError("新規候補が0件でした（すべて既出または取得エラー）。")
 
-        # Phase 2: LLM selection (18-22 items)
+        # Phase 2: Latest selection (0-5 genuinely fresh items, semantic dedupe against 30d recent_topics)
         _update_status(
             phase="selecting",
-            message=f"新規候補 {len(candidates)} 件から 18〜22 件を厳選中...",
-            progress=40,
+            message=f"新規候補 {len(candidates)} 件から最新枠（最大5件）を厳選中...",
+            progress=36,
         )
-        items, curator_note = await asyncio.to_thread(
+        latest_items, curator_note = await asyncio.to_thread(
             select_items_from_candidates,
             candidates,
             target_date,
+            recent_topics=recent_topics,
+            weekday_theme=weekday_theme,
+            max_latest=5,
         )
+
+        # Phase 2.5: Auto-refill archive pool if low/weekly Sunday, then pick diverse archive slot
+        archive_refill_info: Dict[str, Any] = {"triggered": False}
+        try:
+            archive_refill_info = await asyncio.to_thread(radar_archive.maybe_auto_refill, target_date)
+        except Exception as e:
+            print(f"[Radar/Archive] Non-fatal auto-refill error: {e}", flush=True)
+            archive_refill_info = {"triggered": False, "error": str(e)}
+
+        archive_needed = compute_hybrid_archive_count(len(latest_items))
+        ex_urls_for_archive = set(seen_urls) | {it["url"] for it in latest_items if it.get("url")}
+        ex_ents_for_archive = {
+            it.get("entity", "") for it in latest_items if it.get("entity")
+        } | {
+            r.get("entity", "") for r in recent_topics if r.get("entity")
+        }
+        picked_archive = radar_archive.pick_archive_items(
+            archive_needed,
+            target_date,
+            excluded_urls=ex_urls_for_archive,
+            excluded_entities=ex_ents_for_archive,
+        )
+        archive_items = [
+            convert_archive_to_radar_item(a, target_date, len(latest_items) + idx + 1)
+            for idx, a in enumerate(picked_archive)
+        ]
+
+        # Combine Latest + Archive and assign clean sequential IDs
+        items: List[Dict[str, Any]] = []
+        for idx, it in enumerate(latest_items + archive_items, 1):
+            it["id"] = f"radar_{target_date}_{idx:02d}"
+            items.append(it)
+
         if not items:
-            raise RuntimeError("LLM 選定結果が 0 件でした。")
+            raise RuntimeError("最新枠・アーカイブ枠ともに選出結果が 0 件でした。")
 
         discovery_count = sum(1 for it in items if it["category"] == "discovery")
         consumer_count = sum(1 for it in items if it["category"] == "consumer_client")
@@ -635,16 +984,22 @@ async def run_daily_radar(
             "specialist_rss": sum(1 for it in items if it["source_type"] == "specialist_rss"),
             "google_news_rss": sum(1 for it in items if it["source_type"] == "google_news_rss"),
             "tavily": sum(1 for it in items if it["source_type"] == "tavily"),
+            "archive": sum(1 for it in items if it["source_type"] == "archive"),
         }
 
         # Phase 3: Radio-style digest script
         _update_status(
             phase="scripting",
-            message=f"厳選 {len(items)} 件のダイジェスト台本を生成中...",
+            message=f"最新 {len(latest_items)} 件＋アーカイブ {len(archive_items)} 件のダイジェスト台本を生成中...",
             progress=58,
             items_count=len(items),
         )
-        script_text = await asyncio.to_thread(generate_digest_script, items, target_date)
+        script_text = await asyncio.to_thread(
+            generate_digest_script,
+            items,
+            target_date,
+            weekday_theme=weekday_theme,
+        )
 
         audio_filename = f"radar_{target_date}.mp3"
         mp3_path = RADAR_AUDIO_DIR / audio_filename
@@ -656,11 +1011,18 @@ async def run_daily_radar(
             "deduped_total": len(candidates),
             "deduped_by_type": collect_res["deduped_by_type"],
             "selected_total": len(items),
+            "selected_by_entry_type": {
+                "latest": len(latest_items),
+                "archive": len(archive_items),
+            },
             "selected_by_category": {
                 "discovery": discovery_count,
                 "consumer_client": consumer_count,
             },
             "selected_by_source_type": selected_by_type,
+            "weekday_theme": {"weekday": weekday_theme["weekday"], "key": weekday_theme["key"], "label": weekday_theme["label"]},
+            "recent_topics_passed_count": len(recent_topics),
+            "archive_refill": archive_refill_info,
             "tavily_credits_used": collect_res["tavily_credits"],
             "llm_usage": usage_summary,
             "source_stats": collect_res["source_stats"],
@@ -685,7 +1047,12 @@ async def run_daily_radar(
         daily_path = RADAR_DIR / f"daily_{target_date}.json"
         _atomic_write_json(daily_path, daily_doc)
 
-        # Persist newly selected URLs & titles into history.json so Evergreen articles never repeat
+        # Mark delivered archive items atomically
+        delivered_arch_ids = [it["archive_id"] for it in archive_items if it.get("archive_id")]
+        if delivered_arch_ids:
+            radar_archive.mark_delivered(delivered_arch_ids, target_date)
+
+        # Persist newly selected URLs, titles & semantic recent_topics into history.json
         seen_url_set = set(history.get("seen_urls", []))
         seen_title_set = set(history.get("seen_titles", []))
         for it in items:
@@ -697,6 +1064,7 @@ async def run_daily_radar(
             if len(nt) >= 14 and nt not in seen_title_set:
                 history["seen_titles"].append(nt)
                 seen_title_set.add(nt)
+        append_recent_topics(history, items, target_date, keep_days=60)
         save_history(history)
 
         # Phase 4: TTS Synthesis (AivisSpeech -> VOICEPEAK -> Edge-TTS)
@@ -875,7 +1243,15 @@ def main() -> None:
     parser.add_argument("--date", type=str, default=None, help="Target date YYYY-MM-DD (default: today JST)")
     parser.add_argument("--no-audio", action="store_true", help="Skip TTS synthesis (scripts only)")
     parser.add_argument("--max-tavily", type=int, default=radar_sources.MAX_TAVILY_QUERIES, help="Max Tavily credits (<= 6)")
+    parser.add_argument("--backfill-topics", action="store_true", help="Backfill recent_topics in history.json from daily_*.json")
     args = parser.parse_args()
+
+    if args.backfill_topics:
+        hist = load_history()
+        added = backfill_recent_topics_from_dailies(hist, ref_date_str=args.date, days=30)
+        save_history(hist)
+        print(f"[+] Backfilled {added} recent_topics (total stored={len(hist.get('recent_topics', []))})")
+        return
 
     if args.run:
         res = asyncio.run(

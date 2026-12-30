@@ -35,6 +35,7 @@ if str(BASE_DIR) not in sys.path:
 
 import main
 import queue_manager
+import radar_archive
 import radar_engine
 import radar_sources
 
@@ -48,6 +49,7 @@ class TestRadarSourcesAndEngine(unittest.TestCase):
         self.radar_dir = self.tmp_path / "radar"
         self.radar_audio_dir = self.radar_dir / "audio"
         self.history_file = self.radar_dir / "history.json"
+        self.archive_file = self.radar_dir / "archive_pool.json"
         self.queue_dir = self.tmp_path / "queue_data"
         self.output_dir = self.tmp_path / "output"
         self.queue_file = self.queue_dir / "queue.json"
@@ -57,6 +59,9 @@ class TestRadarSourcesAndEngine(unittest.TestCase):
             mock.patch.object(radar_engine, "RADAR_AUDIO_DIR", self.radar_audio_dir),
             mock.patch.object(radar_engine, "HISTORY_FILE", self.history_file),
             mock.patch.object(radar_engine, "OUTPUT_DIR", self.output_dir),
+            mock.patch.object(radar_archive, "RADAR_DIR", self.radar_dir),
+            mock.patch.object(radar_archive, "ARCHIVE_FILE", self.archive_file),
+            mock.patch.object(radar_archive, "HISTORY_FILE", self.history_file),
             mock.patch.object(queue_manager, "DATA_DIR", self.queue_dir),
             mock.patch.object(queue_manager, "PDF_DIR", self.queue_dir / "pdfs"),
             mock.patch.object(queue_manager, "QUEUE_FILE", self.queue_file),
@@ -65,6 +70,7 @@ class TestRadarSourcesAndEngine(unittest.TestCase):
         for p in self.patches:
             p.start()
         radar_engine.ensure_dirs()
+        radar_archive.ensure_dirs()
         queue_manager.ensure_dirs()
         with radar_engine._STATUS_LOCK:
             radar_engine._RADAR_STATUS["running"] = False
@@ -235,9 +241,10 @@ class TestRadarSourcesAndEngine(unittest.TestCase):
         }
         radar_engine._atomic_write_json(self.radar_dir / f"daily_{d}.json", sample_doc)
 
-        # Auth bypass only for isolated TestClient call (restore immediately via patch)
-        with mock.patch.object(main, "READOUT_USERNAME", None), mock.patch.object(main, "READOUT_PASSWORD", None):
+        # Use deterministic test-only Basic Auth credentials (fail-closed middleware stays active)
+        with mock.patch.object(main, "READOUT_USERNAME", "testuser"), mock.patch.object(main, "READOUT_PASSWORD", "testpass"):
             client = TestClient(main.app)
+            client.auth = ("testuser", "testpass")
 
             # Invalid date -> 400
             self.assertEqual(client.get("/api/radar/date/bad-date").status_code, 400)
@@ -302,6 +309,182 @@ class TestRadarSourcesAndEngine(unittest.TestCase):
             r_dup = client.post("/api/radar/run", json={"date": d})
             self.assertEqual(r_dup.status_code, 200)
             self.assertFalse(r_dup.json()["started"])
+
+    def test_weekday_query_rotation_differs_across_week(self):
+        # 2026-12-28 (Mon) .. 2027-01-03 (Sun)
+        themes = []
+        gnews_first = []
+        tavily_first = []
+        for day_offset in range(7):
+            d = (datetime(2026, 12, 28) + timedelta(days=day_offset)).strftime("%Y-%m-%d")
+            th = radar_sources.get_weekday_theme(d)
+            themes.append(th["key"])
+            gn = radar_sources.select_daily_google_news_queries(d)
+            tv = radar_sources.select_daily_tavily_queries(d)
+            self.assertEqual(len(gn), 8)
+            self.assertEqual(len(tv), 6)
+            gnews_first.append(gn[0]["name"])
+            tavily_first.append(tv[0]["name"])
+        self.assertEqual(len(set(themes)), 7)
+        self.assertEqual(len(set(gnews_first)), 7)
+        self.assertEqual(len(set(tavily_first)), 7)
+
+    def test_semantic_recent_topics_backfill_and_prompt_dedupe(self):
+        # Seed one daily JSON inside 30d and one outside 30d
+        radar_engine._atomic_write_json(
+            self.radar_dir / "daily_2026-12-29.json",
+            {
+                "date": "2026-12-29",
+                "items": [
+                    {
+                        "id": "radar_2026-12-29_01",
+                        "entity": "パナソニック",
+                        "catchy_headline": "カメラ付き冷蔵庫で食材管理",
+                        "url": "https://example.com/pana1",
+                        "source_name": "PR TIMES",
+                    }
+                ],
+            },
+        )
+        radar_engine._atomic_write_json(
+            self.radar_dir / "daily_2026-11-01.json",
+            {
+                "date": "2026-11-01",
+                "items": [
+                    {
+                        "id": "radar_2026-11-01_01",
+                        "entity": "古い企業",
+                        "catchy_headline": "古いトピック",
+                        "url": "https://example.com/old",
+                        "source_name": "Old News",
+                    }
+                ],
+            },
+        )
+        hist = radar_engine.load_history()
+        added = radar_engine.backfill_recent_topics_from_dailies(hist, ref_date_str="2026-12-30", days=30)
+        self.assertEqual(added, 1)
+        # Idempotent re-run
+        self.assertEqual(radar_engine.backfill_recent_topics_from_dailies(hist, ref_date_str="2026-12-30", days=30), 0)
+        recent = radar_engine.get_recent_topics(hist, ref_date_str="2026-12-30", days=30)
+        self.assertEqual(len(recent), 1)
+        self.assertEqual(recent[0]["entity"], "パナソニック")
+
+        prompt = radar_engine.build_selection_prompt([], recent_topics=recent, max_latest=5)
+        self.assertIn("パナソニック", prompt)
+        self.assertIn("必ず除外", prompt)
+
+        # Same-day entity dedupe guard
+        cands = [
+            {"candidate_id": "C001", "source_type": "google_news_rss", "source_name": "A", "category_hint": "consumer_client", "title": "Pana Fridge 1", "snippet": "s1", "url": "https://a.com/1"},
+            {"candidate_id": "C002", "source_type": "google_news_rss", "source_name": "B", "category_hint": "consumer_client", "title": "Pana Fridge 2", "snippet": "s2", "url": "https://b.com/2"},
+        ]
+        fake_resp = json.dumps(
+            {
+                "curator_note": "note",
+                "items": [
+                    {"candidate_id": "C001", "category": "consumer_client", "lens": "生活者・消費財現場", "entity": "パナソニック", "topic_1line": "冷蔵庫カメラ1", "catchy_headline": "見出し1", "summary_ja": "要約1", "why_interesting": "面白み1"},
+                    {"candidate_id": "C002", "category": "consumer_client", "lens": "生活者・消費財現場", "entity": "パナソニック", "topic_1line": "冷蔵庫カメラ2", "catchy_headline": "見出し2", "summary_ja": "要約2", "why_interesting": "面白み2"},
+                ],
+            },
+            ensure_ascii=False,
+        )
+        with mock.patch.object(radar_engine, "_call_radar_llm", return_value=fake_resp):
+            selected, _ = radar_engine.select_items_from_candidates(cands, "2026-12-30", recent_topics=[], max_latest=5)
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["entry_type"], "latest")
+
+    def test_archive_matrix_pick_diversity_refill_and_hybrid_allocation(self):
+        # Verify 48 unique cells interleaved across 8 domains x 6 methods
+        cells = radar_archive.list_all_cells()
+        self.assertEqual(len(cells), 48)
+        self.assertEqual(len(set(cells)), 48)
+
+        # Verify hybrid allocation counts (total 10-14, topped up when latest scarce)
+        self.assertEqual(radar_engine.compute_hybrid_archive_count(0), 10)
+        self.assertEqual(radar_engine.compute_hybrid_archive_count(2), 10)
+        self.assertEqual(radar_engine.compute_hybrid_archive_count(3), 8)
+        self.assertEqual(radar_engine.compute_hybrid_archive_count(5), 7)
+
+        # Seed diverse archive pool
+        pool = radar_archive.load_archive_pool()
+        for i in range(12):
+            dom = radar_archive.ARCHIVE_DOMAINS[i % len(radar_archive.ARCHIVE_DOMAINS)]
+            mth = radar_archive.ARCHIVE_METHODS[i % len(radar_archive.ARCHIVE_METHODS)]
+            pool["items"].append(
+                {
+                    "id": f"arch_{i + 1:03d}",
+                    "title": f"事例 {i + 1}",
+                    "entity": f"Entity{i + 1}",
+                    "url": f"https://archive.example/{i + 1}",
+                    "source_name": "archive.example",
+                    "year_hint": str(2015 + (i % 10)),
+                    "domain": dom,
+                    "method": mth,
+                    "category": radar_archive.DOMAIN_CATEGORY_MAP[dom],
+                    "lens": radar_archive.METHOD_LENS_MAP[mth],
+                    "summary_ja": f"要約 {i + 1}",
+                    "why_interesting_ja": f"面白み {i + 1}",
+                    "created_at": datetime.now(JST).isoformat(),
+                    "delivered_date": None,
+                }
+            )
+        radar_archive.save_archive_pool(pool)
+
+        picked = radar_archive.pick_archive_items(6, "2026-12-30", excluded_entities={"Entity1"})
+        self.assertEqual(len(picked), 6)
+        self.assertTrue(all(p["entity"] != "Entity1" for p in picked))
+        self.assertEqual(len({p["domain"] for p in picked}), 6)
+        self.assertEqual(radar_archive.mark_delivered([p["id"] for p in picked], "2026-12-30"), 6)
+        self.assertEqual(radar_archive.get_archive_stats()["undelivered_count"], 6)
+
+        # Test hybrid digest script prompt mentions latest & archive sections cleanly
+        sample_latest = {
+            "entry_type": "latest", "category": "discovery", "lens": "新しい行動計測",
+            "source_name": "MIT", "catchy_headline": "最新トピック", "summary_ja": "要約", "why_interesting": "面白み",
+        }
+        sample_arch = radar_engine.convert_archive_to_radar_item(picked[0], "2026-12-30", 2)
+        sp = radar_engine.build_digest_script_prompt([sample_latest, sample_arch], "2026-12-30", weekday_theme={"label": "都市・移動・インフラ"})
+        self.assertIn("最新トピック", sp)
+        self.assertIn("過去アーカイブ", sp)
+        self.assertIn("発想のヒント", sp)
+
+        # Test refill_archive binds URLs strictly via source_url echo & rejects mismatches
+        fake_tavily = ([{"title": "Real Case", "url": "https://real.org/case1", "source_name": "real.org", "snippet": "clever sound sensor", "published_at": "2019-05-01"}], 1, "")
+        fake_llm = json.dumps(
+            {
+                "items": [
+                    {
+                        "cid": "A001", "source_url": "https://real.org/case1",
+                        "title": "実在する音センサー事例", "entity": "RealOrg", "year_hint": "2019",
+                        "summary_ja": "音で故障を検知した。", "why_interesting_ja": "非接触で取れる点が面白い。",
+                    },
+                    {
+                        "cid": "A001", "source_url": "https://spoofed.bad/x",
+                        "title": "不一致ケース（破棄されるべき）", "entity": "BadOrg", "year_hint": "2020",
+                        "summary_ja": "破棄テスト。", "why_interesting_ja": "破棄テスト。",
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        )
+        with mock.patch.dict(os.environ, {"TAVILY_API_KEY": "dummy-key"}, clear=False), \
+             mock.patch.object(radar_archive, "RAW_CACHE_FILE", self.radar_dir / "raw_cache.json"), \
+             mock.patch.object(radar_archive, "_tavily_search_archive", return_value=fake_tavily), \
+             mock.patch.object(radar_archive, "_call_archive_llm", return_value=fake_llm):
+            ref_res = radar_archive.refill_archive(max_queries=1, batch_size=1, is_init=False)
+        self.assertTrue(ref_res["triggered"])
+        self.assertEqual(ref_res["added_count"], 1)
+        self.assertEqual(ref_res["credits_used"], 1)
+        reloaded = radar_archive.load_archive_pool()
+        self.assertEqual(len(reloaded["searched_cells"]), 1)
+        self.assertEqual(reloaded["items"][-1]["url"], "https://real.org/case1")
+
+        # Auto-refill triggers when undelivered < 30
+        with mock.patch.object(radar_archive, "refill_archive", return_value={"triggered": True, "added_count": 5}) as m_refill:
+            ar = radar_archive.maybe_auto_refill("2026-12-30")
+            self.assertTrue(ar["triggered"])
+            m_refill.assert_called_once()
 
 
 if __name__ == "__main__":
