@@ -395,10 +395,14 @@ class TestRadarSourcesAndEngine(unittest.TestCase):
         self.assertEqual(selected[0]["entry_type"], "latest")
 
     def test_archive_matrix_pick_diversity_refill_and_hybrid_allocation(self):
-        # Verify 48 unique cells interleaved across 8 domains x 6 methods
+        # Verify 144 unique slots across 3 rounds (48 cells each)
         cells = radar_archive.list_all_cells()
         self.assertEqual(len(cells), 48)
         self.assertEqual(len(set(cells)), 48)
+        slots = radar_archive.list_all_matrix_slots(max_rounds=3)
+        self.assertEqual(len(slots), 144)
+        slot_keys = {radar_archive.make_cell_key(d, m, r) for d, m, r in slots}
+        self.assertEqual(len(slot_keys), 144)
 
         # Verify hybrid allocation counts (total 10-14, topped up when latest scarce)
         self.assertEqual(radar_engine.compute_hybrid_archive_count(0), 10)

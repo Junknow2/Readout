@@ -67,7 +67,8 @@ WEEKLY_REFILL_CAP = 150
 AUTO_REFILL_QUERIES = 4
 DEFAULT_INIT_QUERIES = 30
 MAX_INIT_QUERIES = 35
-TAVILY_ARCHIVE_MAX_RESULTS = 10
+MAX_BULK_QUERIES = 85
+TAVILY_ARCHIVE_MAX_RESULTS = 15
 
 ARCHIVE_DOMAINS: List[str] = [
     "生活・家事",
@@ -180,23 +181,81 @@ def save_archive_pool(pool: Dict[str, Any]) -> None:
     _atomic_write_json(ARCHIVE_FILE, pool)
 
 
-def make_cell_key(domain: str, method: str) -> str:
-    return f"{domain}|{method}"
+def make_cell_key(domain: str, method: str, round_num: int = 1) -> str:
+    if round_num <= 1:
+        return f"{domain}|{method}"
+    return f"{domain}|{method}|r{round_num}"
 
 
-def list_all_cells() -> List[Tuple[str, str]]:
-    """Return all 48 (domain, method) pairs interleaved so consecutive cells span diverse domains & methods."""
+def list_all_cells(round_num: int = 1) -> List[Tuple[str, str]]:
+    """Return all 48 (domain, method) pairs interleaved diagonally so slices stay diverse."""
     cells: List[Tuple[str, str]] = []
     n_d = len(ARCHIVE_DOMAINS)
     n_m = len(ARCHIVE_METHODS)
-    # Diagonal traversal ensures every consecutive slice covers distinct domains and methods
+    shift = (round_num - 1) % n_m
     for step in range(n_m):
         for i in range(n_d):
-            cells.append((ARCHIVE_DOMAINS[i], ARCHIVE_METHODS[(i + step) % n_m]))
+            cells.append((ARCHIVE_DOMAINS[i], ARCHIVE_METHODS[(i + step + shift) % n_m]))
     return cells
 
 
-def build_cell_query(domain: str, method: str, prefer_ja: bool = False) -> str:
+def list_all_matrix_slots(max_rounds: int = 3) -> List[Tuple[str, str, int]]:
+    """Return all 144 (domain, method, round_num) slots across Rounds 1-3 (48 cells each)."""
+    slots: List[Tuple[str, str, int]] = []
+    for r in range(1, max_rounds + 1):
+        for domain, method in list_all_cells(round_num=r):
+            slots.append((domain, method, r))
+    return slots
+
+
+# Round 2 (EN alternate angle: brands / startups / patents / civic proxy indicators)
+# Round 3 (JA domestic angle: 企業R&D / 自治体実証 / 小売現場 / 特許 / 行動観察)
+ROUND2_DOMAIN_TERMS: Dict[str, str] = {
+    "生活・家事": "startup brand home appliance consumer diary ethnography",
+    "小売・店舗": "grocery store supermarket brand shopper analytics startup",
+    "食品・CPG": "FMCG consumer goods manufacturer packaging brand loyalty",
+    "健康・非侵襲": "hospital clinic eldercare startup health screening passive",
+    "都市・移動": "municipality city transit road sidewalk parking startup",
+    "農業・環境": "farm orchard wildlife ocean forest conservation project",
+    "市民科学・研究": "museum archive university crowdsourced game volunteers",
+    "工場・現場": "manufacturing warehouse construction maintenance inspection startup",
+}
+
+ROUND2_METHOD_TERMS: Dict[str, str] = {
+    "音・振動": "microphone acoustic sound signature vibration anomaly patent",
+    "画像・視線": "camera timelapse thermal eye-tracking photo submission",
+    "廃棄物・ゴミ・下水": "garbage waste audit compost sewage biomarker tracking",
+    "購買・レシート": "receipt loyalty barcode QR code return reason panel",
+    "電力・インフラ": "smart meter utility water flow Wi-Fi signal occupancy",
+    "アナログ工夫・行動ログ": "button sticker tally postcard physical trigger habit log",
+}
+
+ROUND3_DOMAIN_TERMS: Dict[str, str] = {
+    "生活・家事": "家電 住宅 キッチン 洗濯 掃除 日常 暮らし 自治体 企業",
+    "小売・店舗": "スーパー ドラッグストア コンビニ 売場 店頭 棚 小売",
+    "食品・CPG": "食品 飲料 日用品 化粧品 メーカー ブランド 商品開発",
+    "健康・非侵襲": "介護 見守り 病院 睡眠 歩行 発声 健康 自治体",
+    "都市・移動": "自治体 道路 バス 電車 マンホール 公園 街づくり",
+    "農業・環境": "農家 漁業 森林 河川 野生動物 環境 調査",
+    "市民科学・研究": "市民科学 参加型 博物館 大学 調査 投稿 ゲーム",
+    "工場・現場": "工場 物流 建設 インフラ 点検 設備 保守 職人",
+}
+
+ROUND3_METHOD_TERMS: Dict[str, str] = {
+    "音・振動": "音 異音 振動 マイク 音響 周波数 実証 事例",
+    "画像・視線": "カメラ 映像 写真 視線 熱画像 撮影 事例",
+    "廃棄物・ゴミ・下水": "ゴミ ごみ収集 下水 残飯 食品ロス 廃棄 実証 事例",
+    "購買・レシート": "レシート ID-POS QR バーコード 返品 口コミ 事例",
+    "電力・インフラ": "電力 スマートメーター 水道 ガス Wi-Fi 人感 事例",
+    "アナログ工夫・行動ログ": "スタンプ ボタン 日記 チェック表 貼り紙 参加 工夫 事例",
+}
+
+
+def build_cell_query(domain: str, method: str, prefer_ja: bool = False, round_num: int = 1) -> str:
+    if round_num == 2:
+        return f"{ROUND2_DOMAIN_TERMS[domain]} {ROUND2_METHOD_TERMS[method]} proxy data case study"
+    if round_num == 3:
+        return f"{ROUND3_DOMAIN_TERMS[domain]} {ROUND3_METHOD_TERMS[method]} データ収集 活用"
     d_en, d_ja = DOMAIN_QUERY_TERMS[domain]
     m_en, m_ja = METHOD_QUERY_TERMS[method]
     if prefer_ja:
@@ -216,7 +275,7 @@ def get_archive_stats(pool: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         m = it.get("method") or "unknown"
         by_domain[d] = by_domain.get(d, 0) + 1
         by_method[m] = by_method.get(m, 0) + 1
-    total_cells = len(ARCHIVE_DOMAINS) * len(ARCHIVE_METHODS)
+    total_cells = len(list_all_matrix_slots(max_rounds=3))
     searched = set(p.get("searched_cells") or [])
     return {
         "total_items": len(items),
@@ -519,9 +578,12 @@ def refill_archive(
     max_queries: int = AUTO_REFILL_QUERIES,
     batch_size: int = 1,
     is_init: bool = False,
+    is_bulk: bool = False,
+    target_total: Optional[int] = None,
+    prefer_round_order: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     """
-    Search unsearched (domain, method) matrix cells via Tavily and extract verified
+    Search unsearched (domain, method, round) matrix slots via Tavily and extract verified
     unique past-idea cases into `data/radar/archive_pool.json`.
     Processes 1 cell per LLM call with strict `source_url` echo matching so URL/content
     mismatches cannot occur, and caches raw Tavily responses for 0-credit re-extraction.
@@ -535,30 +597,46 @@ def refill_archive(
             "reason": "TAVILY_API_KEY not set",
             "added_count": 0,
             "credits_used": 0,
+            "mismatch_rejected_total": 0,
             "llm_usage": {"calls": 0, "cost_usd": 0.0, "cost_jpy": 0.0},
         }
 
-    cap = MAX_INIT_QUERIES if is_init else 10
+    cap = MAX_BULK_QUERIES if is_bulk else (MAX_INIT_QUERIES if is_init else 10)
     target_queries = max(0, min(cap, int(max_queries)))
     if target_queries == 0:
-        return {"triggered": False, "reason": "queries=0", "added_count": 0, "credits_used": 0}
+        return {"triggered": False, "reason": "queries=0", "added_count": 0, "credits_used": 0, "mismatch_rejected_total": 0}
 
     pool = load_archive_pool()
+    if target_total is not None and len(pool.get("items") or []) >= target_total:
+        return {
+            "triggered": False,
+            "reason": f"target_total_reached ({len(pool.get('items') or [])} >= {target_total})",
+            "added_count": 0,
+            "credits_used": 0,
+            "mismatch_rejected_total": 0,
+            "stats": get_archive_stats(pool),
+        }
+
     searched_set = set(pool.get("searched_cells") or [])
-    all_cells = list_all_cells()
-    unsearched = [c for c in all_cells if make_cell_key(c[0], c[1]) not in searched_set]
+    rounds = prefer_round_order or [1, 2, 3]
+    all_slots: List[Tuple[str, str, int]] = []
+    for r in rounds:
+        for dom, mth in list_all_cells(round_num=r):
+            all_slots.append((dom, mth, r))
+    unsearched = [s for s in all_slots if make_cell_key(s[0], s[1], s[2]) not in searched_set]
 
     if not unsearched:
-        print("[Radar/Archive] All 48 matrix cells already searched.", flush=True)
+        print("[Radar/Archive] All matrix slots already searched.", flush=True)
         return {
             "triggered": False,
             "reason": "all_cells_searched",
             "added_count": 0,
             "credits_used": 0,
+            "mismatch_rejected_total": 0,
             "stats": get_archive_stats(pool),
         }
 
-    chosen_cells = unsearched[:target_queries]
+    chosen_slots = unsearched[:target_queries]
     usage_before_id = _get_usage_max_id()
 
     hist_urls, hist_titles, _hist_entities = _load_history_exclusions()
@@ -582,21 +660,31 @@ def refill_archive(
     total_credits = 0
     total_raw_results = 0
     total_added = 0
+    total_mismatch_rejected = 0
     added_items: List[Dict[str, Any]] = []
     cells_completed: List[str] = []
     next_id_num = _next_archive_id(pool["items"])
 
-    for cell_idx, (domain, method) in enumerate(chosen_cells):
-        prefer_ja = (cell_idx % 3 == 2)
-        query = build_cell_query(domain, method, prefer_ja=prefer_ja)
-        print(f"[Radar/Archive] Query {cell_idx + 1}/{len(chosen_cells)}: {domain} × {method} ({'JA' if prefer_ja else 'EN'})", flush=True)
+    for cell_idx, (domain, method, round_num) in enumerate(chosen_slots):
+        if target_total is not None and len(pool["items"]) >= target_total:
+            print(f"[Radar/Archive] Reached target_total={target_total} (items={len(pool['items'])}); stopping early.", flush=True)
+            break
+
+        prefer_ja = (round_num == 3) or (round_num == 1 and cell_idx % 3 == 2)
+        query = build_cell_query(domain, method, prefer_ja=prefer_ja, round_num=round_num)
+        lang_tag = "JA" if prefer_ja else "EN"
+        print(
+            f"[Radar/Archive] Query {cell_idx + 1}/{len(chosen_slots)} (R{round_num}/{lang_tag}): "
+            f"{domain} × {method} [pool={len(pool['items'])}]",
+            flush=True,
+        )
         results, credit, err = _tavily_search_archive(query)
         total_credits += credit
         if err:
             print(f"  -> Tavily error: {err}", flush=True)
             continue
 
-        cell_key = make_cell_key(domain, method)
+        cell_key = make_cell_key(domain, method, round_num)
         cells_completed.append(cell_key)
         total_raw_results += len(results)
         _append_raw_cache(
@@ -604,6 +692,7 @@ def refill_archive(
                 {
                     "fetched_at": datetime.now(JST).isoformat(),
                     "cell": cell_key,
+                    "round": round_num,
                     "domain": domain,
                     "method": method,
                     "query": query,
@@ -637,8 +726,8 @@ def refill_archive(
             prompt = _build_archive_extract_prompt(
                 batch_candidates=cell_candidates,
                 existing_entities=existing_entity_labels,
-                target_min=min(3, len(cell_candidates)),
-                target_max=min(7, len(cell_candidates)),
+                target_min=min(4, len(cell_candidates)),
+                target_max=min(9, len(cell_candidates)),
                 domain=domain,
                 method=method,
             )
@@ -661,6 +750,7 @@ def refill_archive(
                 orig = _match_candidate_strict(row, cand_map, url_map)
                 if orig is None:
                     rejected_mismatch += 1
+                    total_mismatch_rejected += 1
                     continue
                 nurl = radar_sources.normalize_url(orig["url"])
                 title = str(row.get("title") or "").strip()
@@ -721,7 +811,7 @@ def refill_archive(
                 cell_added += 1
                 total_added += 1
 
-            print(f"  -> Cell extracted {cell_added} verified unique item(s) (mismatch_rejected={rejected_mismatch}).", flush=True)
+            print(f"  -> +{cell_added} verified item(s) (mismatch_rejected={rejected_mismatch}, pool={len(pool['items'])})", flush=True)
 
         if cell_key not in searched_set:
             pool["searched_cells"].append(cell_key)
@@ -736,9 +826,21 @@ def refill_archive(
         "raw_results": total_raw_results,
         "added_count": total_added,
         "credits_used": total_credits,
+        "mismatch_rejected_total": total_mismatch_rejected,
         "llm_usage": usage_summary,
         "stats": stats,
-        "sample_added": [it["title"] for it in added_items[:10]],
+        "sample_added": [
+            {
+                "id": it["id"],
+                "year_hint": it["year_hint"],
+                "domain": it["domain"],
+                "method": it["method"],
+                "entity": it["entity"],
+                "title": it["title"],
+                "url": it["url"],
+            }
+            for it in added_items[:10]
+        ],
     }
 
 
@@ -859,22 +961,30 @@ def main() -> None:
     parser.add_argument("--stats", action="store_true", help="Show archive pool statistics")
     parser.add_argument("--refill", action="store_true", help="Refill archive from unsearched matrix cells")
     parser.add_argument("--init", action="store_true", help="Initial archive build (<= 35 Tavily credits)")
+    parser.add_argument("--bulk", action="store_true", help="Bulk archive build across Rounds 1-3 (<= 85 Tavily credits)")
+    parser.add_argument("--target-total", type=int, default=None, help="Stop early when total_items reaches target")
     parser.add_argument("--queries", type=int, default=5, help="Number of Tavily queries (cells) to search")
-    parser.add_argument("--batch-size", type=int, default=5, help="Cells per LLM extraction batch")
+    parser.add_argument("--batch-size", type=int, default=1, help="Deprecated (always 1 cell per LLM call)")
     args = parser.parse_args()
 
     if args.stats:
         print(json.dumps(get_archive_stats(), ensure_ascii=False, indent=2))
         return
 
+    if args.bulk:
+        q = min(MAX_BULK_QUERIES, max(1, args.queries if args.queries != 5 else MAX_BULK_QUERIES))
+        res = refill_archive(max_queries=q, is_bulk=True, target_total=args.target_total)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+
     if args.init:
         q = min(MAX_INIT_QUERIES, max(1, args.queries if args.queries != 5 else DEFAULT_INIT_QUERIES))
-        res = refill_archive(max_queries=q, batch_size=args.batch_size, is_init=True)
+        res = refill_archive(max_queries=q, is_init=True, target_total=args.target_total)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return
 
     if args.refill:
-        res = refill_archive(max_queries=max(1, min(10, args.queries)), batch_size=args.batch_size, is_init=False)
+        res = refill_archive(max_queries=max(1, min(10, args.queries)), is_init=False, target_total=args.target_total)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return
 
