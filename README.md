@@ -77,10 +77,13 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
    - **Matrix Note メモ送信（Readout ⇄ LifeLog 連携）**: 再生キュー（未読・既読両方）および Curator カードの **`📝 Matrix Note`** ボタンから、ローカルの LifeLog / Matrix Note API（`http://127.0.0.1:8000/api/notes`）へタイトル・紹介文・出典情報・タグ（`["Readout"]` / `["Readout", "Curator"]`）をワンタップ送信。二重送信防止と送信済みバッジ（`✅ Matrix済`）表示に対応。
    - **既読 MP3 の7日自動削除（ディスク容量保護）**: `status == "listened"` かつ既読化（`listened_at`）から 7 日以上経過したアイテムの MP3 のみをサーバー起動時および毎日 03:00 の Curator 実行時に自動削除（`POST /api/queue/cleanup-listened` からの手動実行も可能）。キュー JSON メタデータと `.txt` 原稿は永久保持され、UI 上には「音声削除済み（テキスト保持）」バッジを表示。
 
-8. **Radar — 独自データ＆生活者/消費財現場デイリーレーダー (`radar_sources.py`, `radar_engine.py`, `v18`)**:
-   - **収集・選定・音声化**: 特化 RSS・Show HN・Google News RSS（日替わりクエリ）・Tavily API（環境変数で設定時のみ実行）を組み合わせ、`data/radar/history.json` で既出 URL・正規化タイトルを除外。`gpt-6-luna` で選定して 1 本のダイジェスト音声（`radar_YYYY-MM-DD.mp3`、AivisSpeech 優先・チャイム焼き込み）を生成。
-   - **自動実行・容量保護**: `run_curator_daily.bat` に Curator と独立して組み込み。未採用の 14 日超 MP3 は自動削除し、JSON と履歴は保持。
-   - **再生・連携**: 4 タブ目の `Radar` からステータス確認・手動実行・音声再生（Range 対応）・メイン再生キューへの即時追加・Matrix Note 送信が可能。単体テスト `test_radar_verification.py` を同梱。
+8. **Radar — 独自データ＆生活者/消費財現場デイリーレーダー (`radar_sources.py`, `radar_archive.py`, `radar_engine.py`, `readout-v23`)**:
+   - **ハイブリッド構成・意味的重複排除**: 1 日 10〜14 本を「最新枠（0〜5 件、無理に埋めない）」＋「過去アイデアアーカイブ枠（7〜10 件、最新が少ない日は補填）」で編成。`data/radar/history.json` の URL・正規化タイトル除外に加え、直近 30 日分の `recent_topics` を選定プロンプトへ注入して別媒体・別タイトルの意味的重複を排除（同日 `entity` 重複ガード付き）。
+   - **曜日別クエリローテーション**: 特化 RSS 24 媒体・Show HN・Google News RSS（8 クエリ）・Tavily API（Basic ≤6 クレジット/日、未設定時はスキップ）を月〜日 7 テーマで日替わりローテーション。
+   - **過去アイデアアーカイブ＆自動補充 (`radar_archive.py`)**: 8 領域 × 6 取得手段 × 3 ラウンド＝**144 セル**のマトリクスを管理（検証済みストック **291 件**・未探索 47 セル）。1 セル単位の LLM 抽出＋`source_url` 完全一致エコー検証＋生レスポンスキャッシュ（`archive_raw_cache.json`）で誤紐づけを防止。日次実行時に未配信残数 **30 件未満**（または日曜かつ 150 件未満）で 4 セルを自動補充。
+     - 手動 CLI: `python radar_archive.py --stats` / `--refill --queries 5` / `--bulk --queries 80 --target-total 290`
+   - **Sci-Fi Interfaces 連携フィルタ (`scifi_backlog.py`)**: Curator 日次 `wildcard_3` 専用枠に WP REST API 同期済みアーカイブを割り当て、2 層フィルタで Overview / Report Card / お知らせ・雑記など 158 件を自動除外して個別 UI 分析 540 件に厳選。
+   - **音声・自動実行・連携**: `gpt-6-luna` でダイジェスト台本（最新→発想のヒント）を生成し `radar_YYYY-MM-DD.mp3`（AivisSpeech 優先・チャイム焼き込み）を事前合成。`run_curator_daily.bat` に Curator と独立して組み込み、未採用 14 日超 MP3 のみ自動削除。4 タブ目の `Radar` UI から `最新` / `アーカイブ` バッジ確認・手動収集・Range 再生・即時キュー追加・Matrix Note 送信が可能。単体テスト `test_radar_verification.py`（11 件）を同梱。
 
 ---
 
@@ -90,8 +93,8 @@ Web上の記事（技術ブログ、note、海外テックニュース等）のU
 Readout/
 ├── data/
 │   ├── queue.json         # 再生キュー永続化ストア
-│   ├── curator/           # Personal Knowledge Curator 成果物 (daily_*.json, scripts_*.txt, research_log_*.json, history.json, audio/)
-│   ├── radar/             # Radar デイリーレーダー成果物 (daily_*.json, history.json, audio/)
+│   ├── curator/           # Personal Knowledge Curator 成果物 (daily_*.json, scripts_*.txt, research_log_*.json, history.json, scifi_interfaces_state.json, audio/)
+│   ├── radar/             # Radar 成果物 (daily_*.json, history.json, archive_pool.json, archive_raw_cache.json, audio/)
 │   ├── pdfs/              # アップロードされた原本PDFファイル保管
 │   └── logs/              # バックグラウンド起動・Curator日次ログ
 ├── output/                # 生成された MP3 および テキスト原稿
@@ -99,20 +102,22 @@ Readout/
 ├── static/
 │   ├── icon.svg           # Signal Bookmark カスタム SVG ロゴ / Favicon
 │   ├── css/
-│   │   └── style.css      # Precision Editorial Audio CSS (v18・4タブ・Curator・Radar・PDF/URL追加)
+│   │   └── style.css      # Precision Editorial Audio CSS (v23・4タブ・Curator・Radar・PDF/URL追加)
 │   ├── js/
-│   │   └── app.js         # PWA クライアントロジック (MediaSession/キャッシュ/Curator/Radar/PDF/URL追加)
+│   │   └── app.js         # PWA クライアントロジック (Dual<audio>/MediaSession/キャッシュ/Curator/Radar/PDF/URL追加)
 │   ├── icons/             # 192x192, 512x512 PWA アプリアイコン (icon.svg から生成)
 │   ├── manifest.json      # PWA Web App Manifest
-│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v19)
+│   └── sw.js              # オフライン & Rangeリクエスト対応 Service Worker (readout-v23・オンライン時音声非介入)
 ├── templates/
 │   └── index.html         # PWA UI テンプレート (4タブ: 再生キュー / Curator / Radar / 追加 (URL・PDF))
 ├── main.py                # FastAPI メインアプリケーション (Curator/Radar/PDF/キュー/Podcast RSS API)
 ├── usage_tracker.py       # エコシステム共通 SQLite WAL API トークン・コスト記録モジュール
 ├── curator_sources.py     # Curator 情報ソース巡回・実アクセス検証・ペイウォール排除
 ├── curator_engine.py      # Curator 7軸評価・枠別選考・元記事忠実リライト(gpt-6-luna)・逐次TTS音声化
-├── radar_sources.py       # Radar 情報ソース巡回 (特化RSS / Show HN / Google News / Tavily)
-├── radar_engine.py        # Radar 履歴除外・選定・ダイジェスト台本＆音声生成・14日MP3自動削除
+├── scifi_backlog.py       # Sci-Fi Interfaces 専用枠WP同期・2層フィルタ(個別UI分析540件厳選)
+├── radar_sources.py       # Radar 情報ソース巡回 (特化RSS / Show HN / Google News / Tavily 曜日別ローテーション)
+├── radar_archive.py       # Radar 過去アイデアアーカイブ (144セル/3ラウンド・検証済み291件・自動補充CLI)
+├── radar_engine.py        # Radar 30日意味的重複排除・ハイブリッド選定・台本＆音声生成・14日MP3自動削除
 ├── queue_manager.py       # キュー永続化マネージャー (PDF削除連動)
 ├── poc_pipeline.py        # 抽出・gpt-6-luna Webリライト・Gemini PDFリライト・AivisSpeech/VOICEPEAK/Edge-TTS パイプライン
 ├── test_aivisspeech_tts.py        # AivisSpeech TTS 統合・フォールバック単体テスト
